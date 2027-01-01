@@ -374,6 +374,7 @@ void NetServer::spawn_player(ClientSlot& cl, bool preserve_cs_loadout) {
     cl.move.set_params(move_params_);
     cl.move.spawn_at_yup(chosen_eye, chosen_yaw);
     cl.move.set_noclip(cl.spectating);
+    cl.move.set_has_longjump(false);
     cl.yaw = chosen_yaw;
     cl.pitch = 0.0f;
     cl.health = 100.0f;

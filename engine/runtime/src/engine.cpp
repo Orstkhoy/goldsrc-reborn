@@ -200,6 +200,8 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     unattended_ = config.unattended;
     plays_music_ = config.enable_audio;
     register_default_cvars_and_commands();
+    zones_of_map_ = [this](const physics::PlayerMove& player) { return world_sim_.zone_effects(player, collision_); };
+    net_server_.set_map_rules(zones_of_map_, [this](const physics::PlayerMove& player) { return world_sim_.teleport_of(player, collision_); });
 
     core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first " GSR_VERSION_LABEL ")");
     core::log_info("Engine", "JobSystem ready with " + std::to_string(jobs_.worker_count()) + " worker threads.");
@@ -815,6 +817,7 @@ std::string Engine::serialize_save_state() const {
     oss << "player_flags " << (player_.is_noclip() ? 1 : 0) << ' '
         << (player_.is_crouching() ? 1 : 0) << ' '
         << (player_dead_ ? 1 : 0) << '\n';
+    oss << "player_jump " << (player_.has_longjump() ? 1 : 0) << ' ' << player_.gravity_scale() << '\n';
     oss << "vitals " << health_f_ << ' ' << suit_f_ << '\n';
     oss << "has_suit " << (has_suit_ ? 1 : 0) << '\n';
     oss << "flashlight " << (flashlight_on_ ? 1 : 0) << ' ' << flashlight_battery_ << '\n';
@@ -851,6 +854,10 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
     f32 fl_bat = flashlight_battery_;
     int sec_ammo = weapons_.mp5_grenades();
     int active_w = static_cast<int>(weapons_.active_weapon());
+    // Saves from before v0.11.6 do not have it. Nobody gets to Xen without the module.
+    const bool is_xen = world_info_.map_name.starts_with("c4a");
+    int longjump = is_xen ? 1 : 0;
+    f32 gravity_scale = is_xen ? 0.6f : 1.0f;
 
     struct StagedWeaponSlot { int idx; bool owned; int clip; int res; };
     std::vector<StagedWeaponSlot> staged_weapons;
@@ -871,6 +878,8 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
             ls >> yaw >> pitch;
         } else if (tag == "player_flags") {
             ls >> noclip >> crouch >> dead;
+        } else if (tag == "player_jump") {
+            ls >> longjump >> gravity_scale;
         } else if (tag == "vitals") {
             ls >> hp >> suit;
         } else if (tag == "has_suit") {
@@ -908,6 +917,8 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
         weapons_.set_slot_state(static_cast<world::WeaponId>(sw.idx), sw.owned, sw.clip, sw.res);
     }
     player_.restore_state_goldsrc(pos, vel, noclip != 0, crouch != 0);
+    player_.set_has_longjump(longjump != 0);
+    player_.set_gravity_scale(gravity_scale);
     last_view_yaw_ = yaw;
     last_view_pitch_ = pitch;
     restored_view_yaw_ = yaw;

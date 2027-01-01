@@ -112,7 +112,8 @@ public:
     void poll(f64 now_seconds);
 
     // Reconciles local predicted PlayerMove against the latest server snapshot when drift occurs.
-    void reconcile_local_player(physics::PlayerMove& local_player, const physics::BspCollisionWorld& collision);
+    void reconcile_local_player(physics::PlayerMove& local_player, const physics::BspCollisionWorld& collision,
+                                const physics::ZoneQuery& zones = {});
 
     // Decays and returns the smooth reconciliation visual offset (GoldSrc units) over ~80 ms.
     [[nodiscard]] Vec3 sample_reconcile_offset_goldsrc(f32 dt) noexcept;

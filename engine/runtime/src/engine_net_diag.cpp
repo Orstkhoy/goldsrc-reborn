@@ -111,6 +111,7 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
         net_server_.set_spawn_points(mp_spawn_points_);
     }
     net_server_.set_move_params(player_.params());
+    tell_server_about_items();
 
     const u16 actual_port = net_server_.bound_port();
     net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
@@ -906,6 +907,25 @@ void Engine::step_network_only(f32 dt) {
     }
 }
 
+// The server decides about health, armor, ammo and the long jump module. So it has to know what lies on the map.
+void Engine::tell_server_about_items() {
+    std::vector<net::ServerPickupDef> items;
+    for (const auto& pk : world_sim_.pickups()) {
+        std::string name;
+        if (!pk.in_crate) switch (pk.kind) {
+            case world::PickupKind::Health:   name = "item_healthkit"; break;
+            case world::PickupKind::Battery:  name = "item_battery"; break;
+            case world::PickupKind::LongJump: name = "item_longjump"; break;
+            case world::PickupKind::Weapon:   name = net::net_weapon_classname(static_cast<u8>(pk.weapon)); break;
+            case world::PickupKind::Ammo:
+            case world::PickupKind::Mp5GrenadeAmmo: name = "ammo_any"; break;
+            default: break; // The place in the list is the number of the item, so it stays
+        }
+        items.push_back({std::move(name), pk.origin_goldsrc, 20.0f});
+    }
+    net_server_.set_map_pickups(std::move(items));
+}
+
 // Shows servers in the open server list as soon as they answer, and keeps the selected one selected.
 void Engine::poll_server_lists() {
     lan_scanner_.poll(net_clock_s_);
@@ -986,6 +1006,7 @@ void Engine::drain_net_client_events() {
             upload_active_viewmodel();
         }
     }
+    for (const auto& item : net_client_.take_pickup_events()) world_sim_.set_item_there(item.pickup_index, item.available);
     for (const auto& kf : net_client_.take_kill_events()) {
         const auto& wm = net::net_weapon_meta(kf.weapon_id);
         const std::string hs = kf.headshot ? " [HS]" : "";

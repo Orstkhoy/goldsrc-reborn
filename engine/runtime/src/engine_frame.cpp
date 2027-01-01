@@ -414,7 +414,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                 suit_f_ = static_cast<f32>(hud_suit_);
                 if ((ls->flags & net::kStateAlive) != 0u) {
                     player_dead_ = false;
-                    net_client_.reconcile_local_player(player_, collision_);
+                    net_client_.reconcile_local_player(player_, collision_, zones_of_map_);
                 }
             }
         } else if ((cmd.jump || cmd.fire) && !cs_spectating_ && !(is_cs_mode && !cs_match_.bots().empty()) && !world_sim_.failure_fade()) {
@@ -529,9 +529,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         player_.ride(0, {});
     }
 
-    // Apply trigger_gravity, func_friction, and trigger_push / func_conveyor forces
-    player_.set_gravity_scale(world_sim_.player_gravity_scale());
-    player_.set_friction_scale(world_sim_.player_friction_scale());
+    // Pushes that happen once. All other zones: `zones_of_map_`
     for (const auto& push : world_sim_.take_push_events()) {
         if (player_.is_noclip()) continue;
         if (push.hold) {
@@ -625,7 +623,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         }
     }
 
-    player_.step(collision_, cmd, dt);
+    player_.step(collision_, cmd, dt, zones_of_map_);
 
     if (!player_.is_noclip() && !player_dead_) {
         Vec3 p_org = player_.origin_goldsrc();
@@ -1037,7 +1035,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             }
         }
 
-        net_client_.reconcile_local_player(player_, collision_);
+        net_client_.reconcile_local_player(player_, collision_, zones_of_map_);
 
         if (const auto* ls = net_client_.local_player_state(); ls != nullptr) {
             const int prev_hp = hud_health_;
@@ -1047,6 +1045,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             suit_f_ = static_cast<f32>(hud_suit_);
             player_dead_ = (ls->flags & net::kStateAlive) == 0u;
             if (player_dead_) {
+                player_.set_has_longjump(false);
                 stop_weapon_loop_sounds(false);
                 weapons_.cancel_active_actions();
             }

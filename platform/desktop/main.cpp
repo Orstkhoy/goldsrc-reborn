@@ -320,6 +320,7 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
             return 1;
         }
         engine.net_server().set_map_binary(engine.loaded_map_bsp_bytes());
+        engine.tell_server_about_items();
         g_dedicated_stop.store(false, std::memory_order_relaxed);
         std::signal(SIGINT, handle_dedicated_signal);
         std::signal(SIGTERM, handle_dedicated_signal);

@@ -6,7 +6,7 @@
 #include "gsr/core/math.hpp"
 #include "gsr/core/types.hpp"
 #include "gsr/formats/bsp30.hpp"
-#include "gsr/physics/bsp_collision.hpp"
+#include "gsr/physics/player_move.hpp"
 #include "gsr/world/npc_types.hpp"
 #include "gsr/world/weapons.hpp"
 
@@ -439,6 +439,9 @@ public:
     // Queries overlapping trigger_hurt, func_conveyor, and trigger_push volumes for an AI actor AABB.
     [[nodiscard]] ActorVolumeEffects query_actor_volume_effects(
         Vec3 pos_g, f32 half_xy = 16.0f, f32 half_z = 36.0f) const noexcept;
+    // The zones and the teleport at the place of a player. See world_sim_zones.cpp.
+    [[nodiscard]] physics::ZoneEffects zone_effects(const physics::PlayerMove& player, const physics::BspCollisionWorld& collision) const;
+    [[nodiscard]] std::optional<Vec3> teleport_of(const physics::PlayerMove& player, const physics::BspCollisionWorld& collision) const;
     // Finds the highest solid moving brush platform/train/door beneath an actor's feet and returns its frame delta.
     [[nodiscard]] bool query_actor_ground_mover(
         Vec3 feet_g, f32 half_xy, i32& out_entity_id, Vec3& out_frame_delta_g, f32& out_top_z) const noexcept;
@@ -499,6 +502,7 @@ public:
         f32 hold = 0.0f;         // Seconds until it can be taken
     };
     [[nodiscard]] const std::vector<PickupItem>& pickups() const noexcept { return pickups_; }
+    void set_item_there(std::size_t index, bool is_there); // A server says so
     bool try_collect_pickup_for_actor(
         Vec3 actor_origin_goldsrc,
         const std::function<bool(const PickupItem&)>& wants_pickup,

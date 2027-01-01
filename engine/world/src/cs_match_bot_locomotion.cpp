@@ -26,8 +26,15 @@ void CsMatchSystem::step_bot_locomotion(
     bool want_counter_strafe,
     bool coalition_member,
     bool bounty_just_activated,
-    bool fired_this_tick
+    bool fired_this_tick,
+    const WorldSimulation* world_sim
 ) {
+    // Jump pads, belts and gravity work for bots as for players
+    physics::ZoneQuery zones{};
+    if (world_sim != nullptr) {
+        zones = [world_sim, &col](const physics::PlayerMove& moved) { return world_sim->zone_effects(moved, col); };
+    }
+
     // 4. Navigation, A* waypoint following & tactical combat movement
     if (busy_with_objective) {
         if (col.valid()) {
@@ -38,8 +45,7 @@ void CsMatchSystem::step_bot_locomotion(
             physics::MoveCommand cmd{};
             cmd.yaw = (math::kPi * 0.5f) - bot.yaw_rad;
             cmd.crouch = bot.crouching || bot.forced_crouch_ceiling;
-            bot.player_move.set_base_velocity_goldsrc(bot.base_vel_g);
-            bot.player_move.step(col, cmd, safe_dt);
+            bot.player_move.step(col, cmd, safe_dt, zones);
             sync_bot_from_player_move(bot);
         } else {
             bot.vel_g.x = 0.0f;
@@ -539,8 +545,7 @@ void CsMatchSystem::step_bot_locomotion(
             }
         }
 
-        bot.player_move.set_base_velocity_goldsrc(bot.base_vel_g);
-        bot.player_move.step(col, cmd, safe_dt);
+        bot.player_move.step(col, cmd, safe_dt, zones);
         sync_bot_from_player_move(bot);
         new_on_ground = bot.on_ground;
     } else {

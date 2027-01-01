@@ -425,6 +425,7 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_pushables.cpp
     engine/world/src/world_sim_scripts.cpp
     engine/world/src/world_sim_paths.cpp
+    engine/world/src/world_sim_zones.cpp
     engine/world/src/world_sim_flyers.cpp
     engine/world/src/world_sim_effects.cpp
     engine/world/src/world_sim_transitions.cpp
@@ -809,6 +810,7 @@ if(GSR_BUILD_TESTS)
         tests/test_multiplayer_ui_regressions.cpp
         tests/test_net_hardening.cpp
         tests/test_join_server.cpp
+        tests/test_jump_pads.cpp
         tests/test_ai_bots.cpp
         tests/test_ai_bots_tactical.cpp
         tests/test_ai_bots_physics.cpp

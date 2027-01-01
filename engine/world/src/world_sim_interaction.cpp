@@ -468,25 +468,11 @@ void WorldSimulation::touch_brush(BrushEntity& ent, Vec3 emin, Vec3 emax, const 
         if (!ent.changelevel_use_only && !ent.suppressed_until_exit && changelevel_cooldown_ <= 0.0f) {
             queue_changelevel(ent);
         }
-    } else if (ent.kind == BrushEntityKind::Conveyor) {
-        if (frame.p_min.z <= emax.z + 8.0f && frame.p_max.z >= emin.z) {
-            push_events_.push_back({
-                {ent.move_dir_goldsrc.x * ent.speed, ent.move_dir_goldsrc.y * ent.speed, ent.move_dir_goldsrc.z * ent.speed},
-                true
-            });
-        }
     } else if (ent.kind == BrushEntityKind::TriggerPush) {
-        if (ent.active && !ent.fired_once) {
-            const bool is_once = (ent.spawnflags & 1) != 0;
-            push_events_.push_back({
-                {ent.move_dir_goldsrc.x * ent.speed, ent.move_dir_goldsrc.y * ent.speed, ent.move_dir_goldsrc.z * ent.speed},
-                true,
-                is_once
-            });
-            if (is_once) {
-                ent.fired_once = true;
-                ent.active = false;
-            }
+        if (ent.active && !ent.fired_once && (ent.spawnflags & 1) != 0) { // The others and belts: see `zone_effects`
+            push_events_.push_back({math::scale(ent.move_dir_goldsrc, ent.speed), true, true});
+            ent.fired_once = true;
+            ent.active = false;
         }
     } else if (ent.kind == BrushEntityKind::TriggerGravity) {
         player_gravity_scale_ = ent.gravity_scale;
@@ -698,7 +684,7 @@ void WorldSimulation::step_pickups(const StepFrame& frame) {
         }
         if (!pickup_blocked && (dx * dx + dy * dy + dz * dz <= reach * reach)) {
             // Single-player Campaign & Hazard Course (!is_deathmatch_) consume pickups permanently!
-            pk.respawn_timer = (!is_deathmatch_ || !pk.dispenser.empty() || pk.kind == PickupKind::LongJump || pk.kind == PickupKind::Suit)
+            pk.respawn_timer = (!is_deathmatch_ || !pk.dispenser.empty() || pk.kind == PickupKind::Suit)
                 ? kPickupTaken
                 : 20.0f;
             emit_pickup_slice(pk, false);

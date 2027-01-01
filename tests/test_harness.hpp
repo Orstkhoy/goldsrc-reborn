@@ -136,4 +136,5 @@ void run_hud_vgui_tests();
 void run_desktop_menu_tests();
 void run_weapon_spread_tests();
 void run_join_server_tests();
+void run_jump_pad_tests();
 void run_gameplay_ai_ui_tests();
