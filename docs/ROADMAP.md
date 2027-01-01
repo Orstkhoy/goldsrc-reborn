@@ -69,6 +69,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.11.5.2`** | **Playing Together Hotfix (`#195` to `#197`):** Players see the shots, the blood and the direction of the others, jump pads and the long jump work on servers, Counter-Strike starts a server from its menu, and guests cannot cheat |
 | **`v0.11.5.1`** | **Menu & Server List Hotfix (`#192`):** New Game, Find Servers and Create Server are back in the main menu, joining no longer gives up too early on fast PCs, and the server list says why it is empty |
 | **`v0.11.5`** | **Monsters, Bosses & Helicopters (`#178`, `#180` to `#184`, `#187` to `#191`):** Tentacles, Gonarch, Nihilanth, Apache, Osprey, Ichthyosaur and many small monsters, characters that open doors and walk around corners, companions across maps, soda cans and bubbles, a guard who opens the tram, carts that can be driven, zones with their real shape, and an ending that ends |
 | **`v0.11.4.5`** | **Lifts, Airlocks & Crates Hotfix (`#173` to `#176`):** Lifts with negative heights go up, turning lifts face the right door and turn back at the player, the airlocks of Blast Pit work in both directions, the use key pulls one crate, and nobody slides along the wall of the moving tram |
