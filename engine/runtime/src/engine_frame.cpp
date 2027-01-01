@@ -490,6 +490,12 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     const Vec3 origin_before_movers = player_.origin_goldsrc();
     world_sim_.set_vehicle_control_input({cmd.forward, cmd.right, cmd.fire, cmd.jump});
     world_sim_.set_player_health(player_dead_ ? 0.0f : health_f_);
+    const bool can_push = cmd.forward > 0.05f && !player_.is_noclip() && (player_.is_on_ground() || player_.water_level() > 0);
+    const f32 walk_speed = !can_push ? 0.0f
+        : (is_cs_mode && mod_arsenal_.is_active() ? std::min(mp.max_speed, mod_arsenal_.active_max_speed()) : mp.max_speed) *
+          (player_.is_crouching() ? mp.crouch_speed_ratio : 1.0f) / std::max(1.0f, std::hypot(cmd.forward, cmd.right));
+    world_sim_.set_player_walk({(std::sin(cmd.yaw) * cmd.forward + std::cos(cmd.yaw) * cmd.right) * walk_speed,
+                                (std::cos(cmd.yaw) * cmd.forward - std::sin(cmd.yaw) * cmd.right) * walk_speed, 0.0f});
     world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt, &collision_, player_.is_crouching());
     if (ground_entity_id <= 0 && world_sim_.is_controlling_vehicle()) {
         ground_entity_id = world_sim_.controlled_vehicle_id();

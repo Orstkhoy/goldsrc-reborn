@@ -75,9 +75,31 @@ void test_cart_without_controls() {
     expect(at.y < on_it.y - 80.0f && std::abs(at.x - on_it.x) < 1.0f, "carts: and it drives along its track");
 }
 
+// The lift for people of On A Rail (c2a2e): a `func_train` whose stops are `path_track`s with the flag that closes a track.
+// For a `func_train` it means: wait here for the next trigger.
+void test_train_between_track_stops() {
+    using namespace gsr;
+    formats::BspWorldMesh mesh{};
+    mesh.submodels.push_back(make_box_submodel(1, 0, {-32.0f, -32.0f, 0.0f}, {32.0f, 32.0f, 8.0f}));
+    mesh.vertices.resize(3);
+    mesh.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "low"}, {"origin", "0 0 4"}, {"target", "high"}, {"spawnflags", "1"}}});
+    mesh.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "high"}, {"origin", "0 0 104"}, {"target", "low"}, {"spawnflags", "1"}}});
+    mesh.entities.push_back({"func_train", {{"classname", "func_train"}, {"targetname", "lift"}, {"model", "*1"}, {"target", "low"}, {"speed", "100"}}});
+    world::WorldSimulation sim;
+    sim.load_from_world(mesh);
+    const auto height_after_trigger = [&] {
+        sim.fire_target("lift");
+        for (int i = 0; i < 60; ++i) sim.step({-300.0f, -300.0f, 36.0f}, {-300.0f, 64.0f, 300.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        return sim.entity_offset_by_targetname("lift").z;
+    };
+    expect(std::abs(height_after_trigger() - 100.0f) < 1.0f, "trains: a lift between two closed tracks goes up and waits there");
+    expect(std::abs(height_after_trigger()) < 1.0f, "trains: and comes down with the next trigger");
+}
+
 } // namespace
 
 void run_campaign_train_tests() {
+    test_train_between_track_stops();
     using namespace gsr;
     test_cart_without_controls();
 

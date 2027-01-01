@@ -338,6 +338,7 @@ void WorldSimulation::load_brush_entity_from_world(
         be.solid = true;
         be.touch_activatable = false;
         be.health = std::max(1.0f, get_kv_float(ent.kv, "health", 25.0f));
+        be.speed = 400.0f - std::clamp(get_kv_float(ent.kv, "friction", 0.0f), 0.0f, 399.0f); // The heavier, the slower it can be pushed
         be.spawn_object = static_cast<i32>(get_kv_float(ent.kv, "spawnobject", 0.0f));
         const int pmat = std::clamp(static_cast<int>(get_kv_float(ent.kv, "material", 1.0f)), 0, 8);
         be.break_material = static_cast<u8>(pmat);
