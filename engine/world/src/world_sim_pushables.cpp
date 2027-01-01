@@ -277,6 +277,15 @@ void WorldSimulation::step_pushables(
         return 0.0f;
     };
 
+    // Only a player who walks forward into a crate pushes it. Who stands next to it or walks past does not.
+    i32 pushed = -1;
+    const f32 walk_speed = math::length(player_walk_);
+    if (collision != nullptr && walk_speed > 1.0f && player_health_ > 0.0f) {
+        constexpr f32 kTouch = 2.0f;
+        const auto ahead = collision->trace_hull(player_at, math::add(player_at, math::scale(player_walk_, kTouch / walk_speed)), player_hull);
+        if (ahead.fraction < 1.0f) pushed = ahead.hit_entity_id;
+    }
+
     const i32 in_hand = find_crate_in_hand(p_min, p_max, player_eye_yup, look_dir_yup);
     if (in_hand > 0) has_nearby_usable_ = true;
     if (dt > 0.0f) crate_in_hand_ = use_pressed ? in_hand : -1;
@@ -293,9 +302,6 @@ void WorldSimulation::step_pushables(
         entity_world_aabb(ent, emin, emax);
         const Vec3 old_ofs = ent.offset_g;
 
-        const f32 cx = (emin.x + emax.x) * 0.5f;
-        const f32 cy = (emin.y + emax.y) * 0.5f;
-
         f32 want_x = 0.0f;
         f32 want_y = 0.0f;
         bool use_pulling = false;
@@ -308,21 +314,12 @@ void WorldSimulation::step_pushables(
             want_y = player_dy;
         }
 
-        // 2. Body-contact pushing when not actively +use pulling
-        const bool horiz_near = (p_min.x <= emax.x + 6.0f && p_max.x >= emin.x - 6.0f &&
-                                 p_min.y <= emax.y + 6.0f && p_max.y >= emin.y - 6.0f);
-        const bool vert_overlap = (p_min.z < emax.z - 4.0f && p_max.z > emin.z + 4.0f);
-        if (!use_pulling && horiz_near && vert_overlap && dt > 0.0f) {
-            f32 dx = cx - player_origin_goldsrc.x;
-            f32 dy = cy - player_origin_goldsrc.y;
-            const f32 len = std::sqrt(dx * dx + dy * dy);
-            if (len > 1e-4f) {
-                dx /= len;
-                dy /= len;
-                const f32 push_dist = 120.0f * dt;
-                want_x = dx * push_dist;
-                want_y = dy * push_dist;
-            }
+        // 2. Pushing: as fast as the player walks, but a heavy crate is slower
+        if (ent.id == pushed && ent.id != stands_on && dt > 0.0f) {
+            use_pulling = false;
+            const f32 share = std::min(1.0f, ent.speed / walk_speed) * dt;
+            want_x = player_walk_.x * share;
+            want_y = player_walk_.y * share;
         }
 
         Vec3 cur_min = emin;
