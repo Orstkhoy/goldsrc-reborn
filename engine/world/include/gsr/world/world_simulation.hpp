@@ -35,7 +35,7 @@ public:
     void reset_for_new_round();
     // Snaps ground pickups and standing NPCs downward to the BSP floor (GoldSrc DROP_TO_FLOOR).
     void ground_entities(const physics::BspCollisionWorld& collision);
-    void seat_scientists(const physics::BspCollisionWorld& collision);
+    void settle_bodies(const physics::BspCollisionWorld& collision);
     void bind_pickup_mesh(
         Vec3 origin_goldsrc,
         u32 first_vertex,

@@ -921,13 +921,8 @@ void WorldSimulation::ground_entities(const physics::BspCollisionWorld& collisio
 
     // 2. Drop standing NPCs to floor (preserve sitting / scripted-idle NPCs at authored chair/desk heights)
     for (auto& npc : npcs_) {
-        if (npc.classname.ends_with("_dead")) { // A body that lies there from the start
-            const auto tr = collision.trace_hull(math::add(npc.origin_goldsrc, {0.0f, 0.0f, 1.0f}), math::add(npc.origin_goldsrc, {0.0f, 0.0f, -256.0f}), 0u);
-            if (!tr.start_solid && tr.fraction < 1.0f) npc.origin_goldsrc.z = npc.spawn_origin_goldsrc.z = tr.end_pos.z;
-            continue;
-        }
         if (!npc.alive || npc.invulnerable || npc.airborne) continue;
-        if (npc.classname == "monster_sitting_scientist") continue; // See `seat_scientists`
+        if (npc.classname == "monster_sitting_scientist") continue; // See `settle_bodies`
         if (!npc.active_sequence_name.empty()) continue;
         const u32 hull = npc.radius > 32.0f ? 2u : (npc.height <= 40.0f ? 3u : 1u);
         const f32 half_h = hull == 2u ? 32.0f : (hull == 3u ? 18.0f : 36.0f);
@@ -943,10 +938,17 @@ void WorldSimulation::ground_entities(const physics::BspCollisionWorld& collisio
     }
 }
 
-// Onto the seats of the chairs below them. Some of these chairs can be pushed, so the movable things have to be there already.
-void WorldSimulation::seat_scientists(const physics::BspCollisionWorld& collision) {
+// Who sits comes down onto the seat below, and who lies dead from the start onto the floor. Some chairs and floors are
+// brush entities, so their solids have to be there already.
+void WorldSimulation::settle_bodies(const physics::BspCollisionWorld& collision) {
     constexpr f32 kAboveSeat = 15.0f; // Where the sitting animations have their origin
     for (auto& npc : npcs_) {
+        if (npc.classname.ends_with("_dead")) {
+            const Vec3 above = math::add(npc.origin_goldsrc, {0.0f, 0.0f, 1.0f}), below = math::add(npc.origin_goldsrc, {0.0f, 0.0f, -256.0f});
+            const auto floor = collision.trace_hull_ignoring(above, below, 0u, npc_solid_id(npc));
+            if (!floor.start_solid && floor.fraction < 1.0f) npc.origin_goldsrc.z = npc.spawn_origin_goldsrc.z = floor.end_pos.z;
+            continue;
+        }
         if (npc.classname != "monster_sitting_scientist" || !npc.alive) continue;
         const Vec3 below = math::add(npc.origin_goldsrc, {0.0f, 0.0f, -64.0f});
         const auto seat = collision.trace_hull_ignoring(npc.origin_goldsrc, below, 0u, npc_solid_id(npc));

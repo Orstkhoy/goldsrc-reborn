@@ -142,7 +142,8 @@ void test_pace_of_a_loaded_model() {
 // 27 bodies of the campaign hung in the air, and the scientists in the control room stood there on nothing.
 void test_body_and_seat() {
     const auto bsp = two_players::chamber_with({{"\"classname\" \"item_battery\"\n\"origin\" \"140 -220 16\"\n", "\"classname\" \"monster_scientist_dead\"\n\"origin\" \"0 -280 40\"\n}\n"
-        "{\n\"classname\" \"monster_sitting_scientist\"\n\"origin\" \"100 -280 40\"\n"}});
+        "{\n\"classname\" \"monster_sitting_scientist\"\n\"origin\" \"100 -280 40\"\n}\n"
+        "{\n\"classname\" \"monster_barney_dead\"\n\"origin\" \"-128 -136 68\"\n"}}); // Above the crate that can break
     const auto map = formats::build_bsp30_world(bsp);
     expect(map.ok(), "animations: the map with a body loads");
     runtime::Engine engine;
@@ -153,8 +154,9 @@ void test_body_and_seat() {
     cfg.load_default_testchamber = false;
     expect(engine.initialize(cfg).ok() && engine.load_bsp_memory(bsp, {}, "body.bsp").ok(), "animations: and runs");
     const auto& npcs = engine.world_sim().npcs();
-    expect(npcs.size() == 2u && std::abs(npcs[0].origin_goldsrc.z) < 1.0f, "animations: a dead body lies on the floor");
-    expect(npcs.size() == 2u && std::abs(npcs[1].origin_goldsrc.z - 15.0f) < 1.0f, "animations: who sits is as high as the seat below");
+    expect(npcs.size() == 3u && std::abs(npcs[0].origin_goldsrc.z) < 1.0f, "animations: a dead body lies on the floor");
+    expect(npcs.size() == 3u && std::abs(npcs[1].origin_goldsrc.z - 15.0f) < 1.0f, "animations: who sits is as high as the seat below");
+    expect(npcs.size() == 3u && std::abs(npcs[2].origin_goldsrc.z - 48.0f) < 1.0f, "animations: a body on a crate does not fall through it");
     engine.shutdown();
 }
 
