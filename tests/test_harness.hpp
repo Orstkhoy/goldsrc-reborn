@@ -127,6 +127,7 @@ void run_map_decal_tests();
 void run_campaign_scenery_tests();
 void run_campaign_delay_tests();
 void run_campaign_item_tests();
+void run_saved_game_tests();
 void run_weapon_anim_tests();
 void run_multiplayer_ui_tests();
 void run_net_hardening_tests();

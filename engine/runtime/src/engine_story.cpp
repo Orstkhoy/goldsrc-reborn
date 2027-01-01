@@ -107,6 +107,17 @@ void Engine::show_map_decals(const std::string& targetname) {
     if (!world_pvs_.valid()) device_->update_world_indices(full_world_indices_, full_world_batches_);
 }
 
+// Those of a saved game: some have appeared by then, and some not yet
+void Engine::show_told_map_decals() {
+    for (auto& decal : map_decals_) {
+        if (decal.targetname.empty() || decal.batch_index >= full_world_batches_.size()) continue;
+        decal.shown = world_sim_.has_told(world::StoryEventKind::Decal, decal.targetname);
+        full_world_batches_[decal.batch_index].alpha = decal.shown ? 1.0f : 0.0f;
+    }
+    last_pvs_leaf_ = -1;
+    if (device_ && !map_decals_.empty() && !world_pvs_.valid()) device_->update_world_indices(full_world_indices_, full_world_batches_);
+}
+
 u32 Engine::shown_map_decal_count() const noexcept {
     return static_cast<u32>(std::count_if(map_decals_.begin(), map_decals_.end(), [](const MapDecal& d) { return d.shown; }));
 }

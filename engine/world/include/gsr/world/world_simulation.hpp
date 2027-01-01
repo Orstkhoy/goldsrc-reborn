@@ -270,6 +270,7 @@ public:
 
     // Save / Load state serialization (key=value lines)
     void serialize_state(std::string& out) const;
+    [[nodiscard]] bool has_told(StoryEventKind kind, std::string_view title) const; // A decal that appears once, for example
     void deserialize_state(std::string_view data);
 
 private:
@@ -698,6 +699,13 @@ private:
     void fire_script_entities(const std::string& name, int depth, int trigger_state);
     void kill_script_entities(const std::string& name);
     void serialize_scripts(std::ostream& out) const;
+    struct Switches;
+    void keep_map_start();
+    void switch_back_to_start();      // Lights, sprites, sounds, effects and counters
+    void forget_what_happened();      // And all that a loaded game tells anew
+    void serialize_switches(std::ostream& out) const;
+    void deserialize_switch_line(std::istream& in);
+    void put_item_back(std::size_t index, f32 respawn_timer, std::istream& in);
     bool deserialize_script_line(const std::string& tag, std::istream& in);
     struct MonsterClip;
     [[nodiscard]] const MonsterClip* find_monster_clip(const NpcEntity& npc, Vec3 feet_goldsrc) const noexcept;
@@ -872,6 +880,7 @@ private:
     void queue_changelevel(BrushEntity& ent);
     void shut_door_behind_player(const ChangeLevelRequest& req);
     void emit_dirty_slice(const BrushEntity& ent);
+    void emit_slice_as_seen(const BrushEntity& ent); // Nothing of it if it is broken or hidden
     void place_vertices(const BrushEntity& ent, std::span<formats::BspRenderVertex> vertices) const;
     [[nodiscard]] f32 mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept;
     [[nodiscard]] bool has_axis_rotation(const BrushEntity& ent) const noexcept;
@@ -970,9 +979,18 @@ private:
 
     std::vector<BrushEntity> entities_;
     std::vector<BrushEntity> initial_entities_;
-    std::vector<AmbientEmitter> initial_ambients_;
-    std::vector<EnvFxEntity> initial_env_fx_;
-    std::vector<Multisource> initial_multisources_;
+    struct MapStart { // What was switched on, fired or gone when the map had loaded. Lights and sprites keep that themselves.
+        std::vector<AmbientEmitter> ambients;
+        std::vector<EnvFxEntity> env_fx;
+        std::vector<Multisource> multisources;
+        std::vector<MultiManager> managers;
+        std::vector<ScriptedSentence> sentences;
+        std::vector<StoryEntity> story;
+        std::vector<EnvRender> renders;
+        std::vector<GamePlayerEquip> equips;
+        std::vector<std::string> strips;
+    };
+    MapStart start_;
     std::vector<ToggleSprite> toggle_sprites_;
     std::vector<SwitchableLight> switchable_lights_;
     MapFogState map_fog_{};

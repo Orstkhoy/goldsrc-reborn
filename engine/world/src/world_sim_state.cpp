@@ -571,11 +571,14 @@ void WorldSimulation::serialize_state(std::string& out) const {
             << ent.charger_pool << ' '
             << (ent.killed ? 1 : 0) << ' '
             << (ent.active ? 1 : 0) << ' '
-            << ent.cur_angle_deg << '\n';
+            << ent.cur_angle_deg << ' '
+            << static_cast<int>(ent.tex_frame) << ' '
+            << (ent.start_invisible ? 1 : 0) << '\n';
     }
     for (std::size_t i = 0; i < pickups_.size(); ++i) {
         const auto& pk = pickups_[i];
-        oss << "pickup " << i << ' ' << pk.respawn_timer << '\n';
+        oss << "pickup " << i << ' ' << pk.respawn_timer << ' ' << (pk.in_crate ? 1 : 0) << ' ' << pk.cans_left << ' '
+            << pk.origin_goldsrc.x << ' ' << pk.origin_goldsrc.y << ' ' << pk.origin_goldsrc.z << '\n';
     }
     for (std::size_t i = 0; i < npcs_.size(); ++i) {
         const auto& npc = npcs_[i];
@@ -631,6 +634,7 @@ void WorldSimulation::serialize_state(std::string& out) const {
     for (std::size_t i = 0; i < auto_triggers_.size(); ++i) {
         oss << "auto " << i << ' ' << (auto_triggers_[i].removed ? 1 : 0) << '\n';
     }
+    serialize_switches(oss);
     serialize_scripts(oss);
     serialize_npc_ai(oss);
     serialize_cameras(oss);
@@ -648,9 +652,8 @@ void WorldSimulation::deserialize_state(std::string_view data) {
     pending_fires_.clear();
     npc_shots_.clear();
     noises_.clear();
-    for (auto& cam : cameras_) cam.active = false;
     for (auto& clip : monster_clips_) clip.killed = false;
-    view_camera_ = -1;
+    forget_what_happened();
     failure_ = -1; // A game that is lost already is not worth keeping
     reload_requested_ = false;
     std::istringstream iss{std::string(data)};
@@ -720,34 +723,23 @@ void WorldSimulation::deserialize_state(std::string_view data) {
                     if (has_cur_angle && std::isfinite(cur_angle_v)) {
                         ent.cur_angle_deg = cur_angle_v;
                     }
+                    if (int frame_v = 0, hidden_v = 0; has_cur_angle && ls >> frame_v >> hidden_v) {
+                        ent.tex_frame = static_cast<u8>(frame_v != 0);
+                        ent.start_invisible = hidden_v != 0;
+                    }
+                    submodel_tex_frame_events_.push_back({ent.submodel_index, ent.tex_frame});
                     ent.frame_delta = {};
                     ent.frame_yaw_delta = 0.0f;
                     ent.cooldown = 0.0f;
                     ent.charger_accum = 0.0f;
-                    if (ent.broken || ent.killed || (ent.kind == BrushEntityKind::WallToggle && !ent.solid)) {
-                        emit_collapsed_slice(ent);
-                    } else {
-                        emit_dirty_slice(ent);
-                    }
+                    emit_slice_as_seen(ent);
                     break;
                 }
             }
         } else if (tag == "pickup") {
             std::size_t idx = 0;
             f32 rt = 0.0f;
-            if (ls >> idx >> rt && idx < pickups_.size() && std::isfinite(rt)) {
-                auto& pk = pickups_[idx];
-                if (pk.in_crate) {
-                    // The saved crates are known by now. A broken one has dropped its item.
-                    for (const auto& ent : entities_) {
-                        if (ent.id == pk.crate_id && ent.broken) drop_crate_item(ent);
-                    }
-                }
-                if (!pk.in_crate) {
-                    pk.respawn_timer = std::max(0.0f, rt);
-                    emit_pickup_slice(pk, pk.respawn_timer <= 0.0f);
-                }
-            }
+            if (ls >> idx >> rt && idx < pickups_.size() && std::isfinite(rt)) put_item_back(idx, rt, ls);
         } else if (tag == "npc") {
             std::size_t idx = 0;
             int alive = 1, st = 0;
@@ -878,11 +870,17 @@ void WorldSimulation::deserialize_state(std::string_view data) {
         } else if (tag == "clipgone") {
             std::size_t clip = 0;
             if (ls >> clip && clip < monster_clips_.size()) monster_clips_[clip].killed = true;
+        } else if (tag == "switch") {
+            deserialize_switch_line(ls);
         } else if (tag == "camera") {
             deserialize_camera_line(ls);
         } else {
             (void)deserialize_script_line(tag, ls);
         }
+    }
+    for (const auto& ts : toggle_sprites_) sprite_toggle_events_.push_back({ts.sprite_index, ts.active});
+    for (const auto& amb : ambients_) {
+        if (amb.playing) sound_events_.push_back({amb.sound_path, amb.position_yup, amb.volume, 1.0f, !amb.play_everywhere, amb.id, false, true});
     }
     // Re-fire any non-SF_AUTO_FIREONCE trigger_auto entities on restore (HL1 CAutoTrigger::Restore -> Precache).
     fire_auto_triggers(/*only_unfired=*/false);

@@ -416,6 +416,7 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_interaction.cpp
     engine/world/src/world_sim_npcs.cpp
     engine/world/src/world_sim_state.cpp
+    engine/world/src/world_sim_restore.cpp
     engine/world/src/world_sim_load.cpp
     engine/world/src/world_sim_load_brushes.cpp
     engine/world/src/world_sim_doors.cpp
@@ -817,6 +818,7 @@ if(GSR_BUILD_TESTS)
         tests/test_jump_pads.cpp
         tests/test_other_players.cpp
         tests/test_cs_rounds.cpp
+        tests/test_saved_games.cpp
         tests/test_npc_animation.cpp
         tests/test_guest_rules.cpp
         tests/test_console_key.cpp
