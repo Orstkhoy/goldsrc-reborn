@@ -131,7 +131,7 @@ void Engine::show_shot_of_other(const net::RemoteWeaponFireEvent& shot) {
             if (!body->is_me) spawn_blood_fx(end, dir, body->is_head, false); // Our own blood would only cover the screen
         } else if (wall.fraction < 1.0f && !wall.start_solid) {
             spawn_impact_sparks(end, wall.plane_normal, gun.pellets > 1 ? 4 : 6);
-            if (!gun.is_melee && !is_egon && !world_sim_.is_entity_moving(wall.hit_entity_id)) spawn_bullet_decal(end, wall.plane_normal);
+            if (!gun.is_melee && !is_egon) spawn_bullet_decal(end, wall.plane_normal);
         }
         if (gun.is_melee) continue;
         BeamTrail beam{};

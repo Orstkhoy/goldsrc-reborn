@@ -178,18 +178,8 @@ void Engine::register_default_cvars_and_commands() {
     });
     console_.set_cvar_change_callback("r_decals", [this](const core::CVar& cv, std::string_view) {
         const int cap = std::clamp(static_cast<int>(cv.float_value), 0, static_cast<int>(kMaxBulletDecalsCap));
-        if (cap <= 0) {
-            if (!bullet_decals_.empty()) {
-                bullet_decals_.clear();
-                decal_write_idx_ = 0;
-                decals_dirty_ = true;
-                if (device_) device_->update_decals({});
-            }
-        } else if (bullet_decals_.size() > static_cast<std::size_t>(cap)) {
-            bullet_decals_.resize(static_cast<std::size_t>(cap));
-            decal_write_idx_ %= static_cast<std::size_t>(cap);
-            decals_dirty_ = true;
-        }
+        keep_newest_marks(static_cast<std::size_t>(cap));
+        if (cap <= 0 && device_) device_->update_decals({});
     });
 
     auto request_rt_temporal_reset = [this](const core::CVar&, std::string_view) {

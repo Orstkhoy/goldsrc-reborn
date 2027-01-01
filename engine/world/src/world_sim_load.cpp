@@ -21,6 +21,9 @@ void WorldSimulation::clear() {
     dismount_vehicle_and_turret();
     entities_.clear();
     initial_entities_.clear();
+    initial_ambients_.clear();
+    initial_env_fx_.clear();
+    initial_multisources_.clear();
     initial_path_nodes_.clear();
     turret_fire_events_.clear();
     toggle_sprites_.clear();
@@ -892,6 +895,9 @@ void WorldSimulation::load_from_world(
     }
 
     initial_entities_ = entities_;
+    initial_ambients_ = ambients_;
+    initial_env_fx_ = env_fx_;
+    initial_multisources_ = multisources_;
     initial_path_nodes_ = path_nodes_;
     for (auto& sl : switchable_lights_) {
         sl.initial_active = sl.active;

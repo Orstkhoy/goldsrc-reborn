@@ -634,6 +634,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine.cpp
     engine/runtime/src/engine_commands.cpp
     engine/runtime/src/engine_cs_commands.cpp
+    engine/runtime/src/engine_cs_rounds.cpp
     engine/runtime/src/engine_guest_rules.cpp
     engine/runtime/src/engine_keybinds.cpp
     engine/runtime/src/engine_world_load.cpp
@@ -820,6 +821,7 @@ if(GSR_BUILD_TESTS)
         tests/test_join_server.cpp
         tests/test_jump_pads.cpp
         tests/test_other_players.cpp
+        tests/test_cs_rounds.cpp
         tests/test_npc_animation.cpp
         tests/test_soldiers.cpp
         tests/test_npc_brain.cpp

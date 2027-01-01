@@ -7,6 +7,7 @@
 #include "gsr/core/math.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace gsr::world {
@@ -167,7 +168,25 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
     DirtyVertexSlice slice{};
     slice.first_vertex = ent.first_vertex;
     slice.vertices = ent.base_vertices;
+    place_vertices(ent, slice.vertices);
+    dirty_slices_.push_back(std::move(slice));
+}
 
+std::optional<WorldSimulation::EntityPose> WorldSimulation::entity_pose(i32 entity_id) const {
+    const auto ent = std::find_if(entities_.begin(), entities_.end(), [&](const BrushEntity& e) { return e.id == entity_id; });
+    if (entity_id <= 0 || ent == entities_.end() || ent->broken || ent->killed || ent->start_invisible ||
+        (ent->kind == BrushEntityKind::WallToggle && !ent->solid)) {
+        return std::nullopt;
+    }
+    std::array<formats::BspRenderVertex, 4> corners{}; // The origin, and one unit along each axis
+    for (std::size_t i = 1; i < corners.size(); ++i) corners[i].pos[i - 1] = 1.0f;
+    place_vertices(*ent, corners);
+    const auto at = [&](std::size_t i) { return Vec3{corners[i].pos[0], corners[i].pos[1], corners[i].pos[2]}; };
+    return EntityPose{at(0), math::sub(at(1), at(0)), math::sub(at(2), at(0)), math::sub(at(3), at(0))};
+}
+
+// Moves vertices from where the map file has them to where the entity is now
+void WorldSimulation::place_vertices(const BrushEntity& ent, std::span<formats::BspRenderVertex> vertices) const {
     if (has_axis_rotation(ent)) {
         const f32 rad = mover_rotation_deg(ent, ent.progress) * math::kPi / 180.0f;
         const f32 c = std::cos(rad);
@@ -176,7 +195,7 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
         const Vec3 ofs_y = physics::BspCollisionWorld::goldsrc_to_yup(current_offset_goldsrc(ent));
         const bool rot_x = std::abs(ent.rot_axis.x) > 0.5f;
         const bool rot_y = std::abs(ent.rot_axis.y) > 0.5f;
-        for (auto& v : slice.vertices) {
+        for (auto& v : vertices) {
             const f32 rx = v.pos[0] - pivot_y.x;
             const f32 ry = v.pos[1] - pivot_y.y;
             const f32 rz = v.pos[2] - pivot_y.z;
@@ -211,7 +230,7 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
         const f32 cp = std::cos(ent.tank_pitch_radians);
         const f32 sp = std::sin(ent.tank_pitch_radians);
         const Vec3 pivot_y = physics::BspCollisionWorld::goldsrc_to_yup(ent.pivot_goldsrc);
-        for (auto& v : slice.vertices) {
+        for (auto& v : vertices) {
             // Pitch in local GoldSrc XY->Z, then yaw around Y-up
             const f32 rx = v.pos[0] - pivot_y.x;
             const f32 ry = v.pos[1] - pivot_y.y;
@@ -234,7 +253,7 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
         const Vec3 pivot_g = is_yaw_parented_child(ent) ? ent.parent_pivot_goldsrc : ent.ref_point;
         const Vec3 pivot_y = physics::BspCollisionWorld::goldsrc_to_yup(pivot_g);
         const Vec3 ofs_y = physics::BspCollisionWorld::goldsrc_to_yup(current_offset_goldsrc(ent));
-        for (auto& v : slice.vertices) {
+        for (auto& v : vertices) {
             const f32 rx = v.pos[0] - pivot_y.x;
             const f32 rz = v.pos[2] - pivot_y.z;
             v.pos[0] = pivot_y.x + rx * c + rz * s + ofs_y.x;
@@ -247,14 +266,12 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
         }
     } else {
         const Vec3 ofs_y = physics::BspCollisionWorld::goldsrc_to_yup(current_offset_goldsrc(ent));
-        for (auto& v : slice.vertices) {
+        for (auto& v : vertices) {
             v.pos[0] += ofs_y.x;
             v.pos[1] += ofs_y.y;
             v.pos[2] += ofs_y.z;
         }
     }
-
-    dirty_slices_.push_back(std::move(slice));
 }
 
 void WorldSimulation::emit_collapsed_slice(const BrushEntity& ent) {

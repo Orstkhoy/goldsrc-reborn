@@ -991,7 +991,9 @@ void Engine::drain_net_client_events() {
             (void)save_and_load_downloaded_map(dl_name, dl_bytes);
         }
     }
-    if (auto ls = net_client_.take_loadout_sync(); ls && !net_server_.is_running()) {
+    auto ls = net_client_.take_loadout_sync();
+    if (ls) server_gave_c4_ = (ls->equip_flags & net::kEquipHasC4) != 0u;
+    if (ls && !net_server_.is_running()) {
         hud_suit_ = static_cast<int>(ls->armor);
         suit_f_ = static_cast<f32>(ls->armor);
         cs_has_helmet_ = (ls->equip_flags & net::kEquipHelmet) != 0u;

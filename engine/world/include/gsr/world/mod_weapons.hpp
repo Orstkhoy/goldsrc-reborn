@@ -136,6 +136,7 @@ public:
 
     void configure(ModProfile profile, std::vector<DynamicWeaponDef> catalog);
     void reset_loadout(u8 team = 2);
+    void cancel_active_actions(); // Lets go of the scope, a reload, a pulled pin and the recoil, and keeps the weapons
 
     bool give_weapon(std::string_view classname, bool select_now = true);
     bool give_weapon_with_ammo(std::string_view classname, i32 clip, i32 reserve, bool auto_select = false);
@@ -355,6 +356,8 @@ public:
     bool plant_bomb();
     bool defuse_bomb();
     bool force_round_end(bool ct_won, std::string_view banner, CsRoundEndReason reason = CsRoundEndReason::Elimination);
+    // Takes over the round of a server instead of counting its own. Like `step`, it returns true if a new phase begins.
+    bool follow(const CsRoundState& server, bool ct_won);
 
     [[nodiscard]] const CsRoundState& state() const noexcept { return state_; }
     [[nodiscard]] const CsRoundStepEvent& last_event() const noexcept { return last_event_; }

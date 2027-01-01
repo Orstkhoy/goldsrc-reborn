@@ -104,6 +104,10 @@ public:
         teleport_ = std::move(teleport);
     }
     void set_bombsite_centers(std::vector<Vec3> sites_goldsrc);
+    // What happens in the match of the host: its bots plant and defuse, and its hostages are freed
+    void report_bomb_planted(Vec3 pos_goldsrc);
+    void report_bomb_exploded();
+    void report_round_won(u8 winner_team, std::string_view reason);
 
     void set_bot_count(u8 count) noexcept { config_.bot_count = count; }
     void set_game_dir(std::string dir);

@@ -139,6 +139,7 @@ void run_weapon_spread_tests();
 void run_join_server_tests();
 void run_jump_pad_tests();
 void run_other_player_tests();
+void run_cs_round_tests();
 void run_npc_animation_tests();
 void run_soldier_tests();
 void run_npc_brain_tests();

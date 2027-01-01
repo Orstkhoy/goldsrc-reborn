@@ -734,8 +734,7 @@ void Engine::shutdown() {
     audio_.shutdown();
     loaded_entities_.clear();
     sparks_.clear();
-    bullet_decals_.clear();
-    decal_write_idx_ = 0;
+    surface_marks_.clear();
     decals_dirty_ = false;
     world_sim_.clear();
     if (device_) {
@@ -944,8 +943,7 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
     projectiles_.clear();
     beam_trails_.clear();
     sparks_.clear();
-    bullet_decals_.clear();
-    decal_write_idx_ = 0;
+    surface_marks_.clear();
     decals_dirty_ = false;
     explosions_.clear();
 

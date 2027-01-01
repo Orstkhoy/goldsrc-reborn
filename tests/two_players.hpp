@@ -46,10 +46,12 @@ struct Player {
     gsr::runtime::Engine engine;
     gsr::physics::MoveCommand keys{};
 
-    explicit Player(const std::string& name) : folder(std::filesystem::temp_directory_path() / ("gsr_two_" + name) / "valve") {
+    explicit Player(const std::string& name, const std::string& mod = "valve")
+        : folder(std::filesystem::temp_directory_path() / ("gsr_two_" + name) / mod) {
         std::error_code ec;
         std::filesystem::remove_all(folder.parent_path(), ec);
         std::filesystem::create_directories(folder / "maps");
+        if (mod == "cstrike") std::ofstream(folder / "liblist.gam") << "game \"Counter-Strike\"\ngamedir \"cstrike\"\n";
         gsr::runtime::EngineConfig cfg{};
         cfg.graphics_backend = gsr::rhi::BackendType::Null;
         cfg.enable_audio = false;
@@ -74,7 +76,8 @@ struct Game {
     Player host;
     Player guest;
 
-    Game(const std::string& name, const std::vector<gsr::u8>& map) : host(name + "_host"), guest(name + "_guest") {
+    Game(const std::string& name, const std::vector<gsr::u8>& map, const std::string& mod = "valve")
+        : host(name + "_host", mod), guest(name + "_guest", mod) {
         host.load(map);
         expect(static_cast<bool>(host.engine.host_lan_server(0, 4, name)), "two players: the host starts a server");
         const auto address = gsr::net::NetAddress::loopback(host.engine.net_server().bound_port());

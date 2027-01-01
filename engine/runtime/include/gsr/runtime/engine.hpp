@@ -290,6 +290,11 @@ public:
     bool drop_active_weapon();
     bool switch_last_weapon();
     void reset_cs_round_spawn(bool reset_loadout = false);
+    void step_cs_round(f32 dt);
+    void show_new_round_phase();
+    [[nodiscard]] bool follows_server_round() const noexcept;
+    [[nodiscard]] world::CsRoundState round_of_server(f32 dt);
+    bool end_cs_round_here(bool ct_won, std::string_view banner, world::CsRoundEndReason reason);
     u32 play_sound_auto(const audio::PlayDesc& desc);
     bool ensure_sound_loaded(std::string_view clip_path);
     void apply_damage(f32 amount, bool bypass_armor = false);
@@ -328,7 +333,8 @@ public:
     [[nodiscard]] char trace_ground_surface_material() const noexcept;
     [[nodiscard]] const formats::MaterialSurfaceMap& surface_materials() const noexcept { return surface_materials_; }
     [[nodiscard]] u32 active_spark_count() const noexcept { return static_cast<u32>(sparks_.size()); }
-    [[nodiscard]] u32 active_decal_count() const noexcept { return static_cast<u32>(bullet_decals_.size()); }
+    [[nodiscard]] u32 active_decal_count() const noexcept { return static_cast<u32>(surface_marks_.size()); }
+    [[nodiscard]] std::vector<Vec3> marks_yup() const; // The middle of each bullet hole, blood stain and logo
     [[nodiscard]] bool has_active_weapon_loop_sound() const noexcept {
         return gauss_charge_voice_ != 0u || egon_beam_voice_ != 0u;
     }
@@ -561,6 +567,9 @@ private:
     void update_world_sprites_and_lightmaps(const rhi::FrameInput& cam);
     void apply_world_sim_visual_events();
     void spawn_surface_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, char mat_char, bool is_scorch);
+    void keep_newest_marks(std::size_t count);
+    void move_marks_with_things();
+    void clear_traces_of_fight();
     static void append_beam_ribbon_quads(
         std::vector<rhi::SpriteVertexData>& out_verts,
         Vec3 start_yup,
@@ -788,6 +797,9 @@ private:
     u32 dm_spawn_cursor_ = 0;
     int last_dm_spawn_idx_ = -1;
     f32 cs_restart_timer_ = 0.0f;
+    f32 server_round_time_ = -1.0f; // What the server told last
+    bool server_gave_c4_ = false;
+    bool died_in_round_ = false; // Who died starts the next round with new weapons, even if the server has already revived them
     std::string last_bought_primary_;
     std::string last_bought_secondary_;
     bool last_bought_vest_ = false;
@@ -1032,8 +1044,14 @@ private:
     static constexpr std::size_t kMaxBulletDecalsCap = 512u;
     std::vector<SparkParticle> sparks_;
     std::vector<rhi::SpriteVertexData> scratch_spark_verts_;
-    std::vector<std::array<rhi::WorldVertexData, 6>> bullet_decals_;
-    std::size_t decal_write_idx_ = 0;
+    struct SurfaceMark { // A bullet hole, blood, soot or the logo of a player
+        std::array<rhi::WorldVertexData, 6> quad{};
+        std::array<rhi::WorldVertexData, 6> at_home{}; // On a door or a crate: where it would be if that had not moved
+        i32 entity_id = 0;
+        bool is_logo = false;
+    };
+    std::vector<SurfaceMark> surface_marks_; // The oldest first
+    u32 marks_made_ = 0;
     std::vector<rhi::WorldVertexData> scratch_decal_verts_;
     bool decals_dirty_ = false;
 

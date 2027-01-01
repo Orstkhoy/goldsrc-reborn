@@ -676,24 +676,21 @@ void Engine::populate_frame_lighting_and_fx(rhi::FrameInput& effective) {
 
 void Engine::spawn_surface_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, char mat_char, bool is_scorch) {
     const int max_cfg = std::clamp(static_cast<int>(console_.get_float("r_decals", 256.0f)), 0, static_cast<int>(kMaxBulletDecalsCap));
-    if (max_cfg <= 0) {
-        if (!bullet_decals_.empty()) {
-            bullet_decals_.clear();
-            decal_write_idx_ = 0;
-            decals_dirty_ = true;
-        }
-        return;
-    }
-    const std::size_t cap = static_cast<std::size_t>(max_cfg);
-    if (bullet_decals_.size() > cap) {
-        bullet_decals_.resize(cap);
-        decal_write_idx_ %= cap;
-    }
+    keep_newest_marks(static_cast<std::size_t>(max_cfg));
+    if (max_cfg <= 0) return;
 
     Vec3 n_g = normal_goldsrc;
     const f32 nlen = std::sqrt(n_g.x * n_g.x + n_g.y * n_g.y + n_g.z * n_g.z);
     if (nlen < 1e-4f) return;
     n_g = {n_g.x / nlen, n_g.y / nlen, n_g.z / nlen};
+
+    SurfaceMark mark{};
+    if (collision_.valid()) { // On a door, a lift or a crate?
+        const auto behind = collision_.trace_hull(math::add(hit_pos_goldsrc, math::scale(n_g, 3.0f)), math::add(hit_pos_goldsrc, math::scale(n_g, -6.0f)), 0u);
+        if (behind.fraction < 1.0f && behind.hit_entity_id > 0) mark.entity_id = behind.hit_entity_id;
+    }
+    const auto pose = world_sim_.entity_pose(mark.entity_id);
+    if (mark.entity_id > 0 && !pose) return; // The shot has just broken it
 
     const Vec3 center_g{
         hit_pos_goldsrc.x + n_g.x * 0.12f,
@@ -723,7 +720,7 @@ void Engine::spawn_surface_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, char
         col = 1u; row = 1u;
         half_ext = 19.0f;
     } else if (mat_char == 'B' || mat_char == 'H') {
-        const u32 variant = static_cast<u32>(decal_write_idx_ & 1u);
+        const u32 variant = marks_made_ & 1u;
         col = (mat_char == 'H') ? 3u : 2u;
         row = variant;
         half_ext = (mat_char == 'H') ? 13.5f : 9.2f;
@@ -766,15 +763,76 @@ void Engine::spawn_surface_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, char
     const rhi::WorldVertexData q1 = make_vert( 1.0f, -1.0f, u1, v1);
     const rhi::WorldVertexData q2 = make_vert( 1.0f,  1.0f, u1, v0);
     const rhi::WorldVertexData q3 = make_vert(-1.0f,  1.0f, u0, v0);
-    const std::array<rhi::WorldVertexData, 6> quad = {q0, q1, q2, q0, q2, q3};
-
-    if (bullet_decals_.size() < cap) {
-        bullet_decals_.push_back(quad);
-    } else {
-        bullet_decals_[decal_write_idx_ % cap] = quad;
+    mark.quad = {q0, q1, q2, q0, q2, q3};
+    mark.at_home = mark.quad;
+    mark.is_logo = mat_char >= '0' && mat_char <= '3';
+    if (pose) {
+        for (auto& vert : mark.at_home) {
+            const auto turned_back = [&](Vec3 d) { return Vec3{math::dot(d, pose->x), math::dot(d, pose->y), math::dot(d, pose->z)}; };
+            const Vec3 at = turned_back(math::sub({vert.pos[0], vert.pos[1], vert.pos[2]}, pose->origin));
+            const Vec3 normal = turned_back({vert.normal[0], vert.normal[1], vert.normal[2]});
+            vert = {{at.x, at.y, at.z}, {normal.x, normal.y, normal.z}, {vert.uv[0], vert.uv[1]}, {vert.lm_uv[0], vert.lm_uv[1]}, vert.flags};
+        }
     }
-    decal_write_idx_ = (decal_write_idx_ + 1u) % cap;
+    keep_newest_marks(static_cast<std::size_t>(max_cfg) - 1u);
+    surface_marks_.push_back(mark);
+    ++marks_made_;
     decals_dirty_ = true;
+}
+
+std::vector<Vec3> Engine::marks_yup() const {
+    std::vector<Vec3> out;
+    for (const auto& mark : surface_marks_) { // Two corners that are opposite to each other
+        const auto& a = mark.quad[0].pos;
+        const auto& b = mark.quad[2].pos;
+        out.push_back({(a[0] + b[0]) * 0.5f, (a[1] + b[1]) * 0.5f, (a[2] + b[2]) * 0.5f});
+    }
+    return out;
+}
+
+void Engine::keep_newest_marks(std::size_t count) {
+    if (surface_marks_.size() <= count) return;
+    surface_marks_.erase(surface_marks_.begin(), surface_marks_.end() - static_cast<std::ptrdiff_t>(count));
+    decals_dirty_ = true;
+}
+
+// A hole in a door goes along when the door opens, and one in a window is gone with the glass
+void Engine::move_marks_with_things() {
+    i32 last_id = 0; // Marks on the same thing often follow each other
+    std::optional<world::WorldSimulation::EntityPose> pose;
+    const auto is_gone = [&](SurfaceMark& mark) {
+        if (mark.entity_id <= 0) return false;
+        if (mark.entity_id != last_id) {
+            last_id = mark.entity_id;
+            pose = world_sim_.entity_pose(last_id);
+        }
+        if (!pose) return true;
+        const auto turned = [&](const f32 (&v)[3]) {
+            return Vec3{pose->x.x * v[0] + pose->y.x * v[1] + pose->z.x * v[2], pose->x.y * v[0] + pose->y.y * v[1] + pose->z.y * v[2],
+                        pose->x.z * v[0] + pose->y.z * v[1] + pose->z.z * v[2]};
+        };
+        for (std::size_t i = 0; i < mark.quad.size(); ++i) {
+            auto& vert = mark.quad[i];
+            const Vec3 at = math::add(pose->origin, turned(mark.at_home[i].pos));
+            if (math::length_sq(math::sub(at, {vert.pos[0], vert.pos[1], vert.pos[2]})) < 1e-6f) continue;
+            const Vec3 normal = turned(mark.at_home[i].normal);
+            vert = {{at.x, at.y, at.z}, {normal.x, normal.y, normal.z}, {vert.uv[0], vert.uv[1]}, {vert.lm_uv[0], vert.lm_uv[1]}, vert.flags};
+            decals_dirty_ = true;
+        }
+        return false;
+    };
+    if (std::erase_if(surface_marks_, is_gone) > 0) decals_dirty_ = true;
+}
+
+// What a fight leaves behind. The logos of the players stay.
+void Engine::clear_traces_of_fight() {
+    sparks_.clear();
+    beam_trails_.clear();
+    explosions_.clear();
+    projectiles_.clear();
+    shake_timer_ = 0.0f;
+    shake_amplitude_ = 0.0f;
+    if (std::erase_if(surface_marks_, [](const SurfaceMark& mark) { return !mark.is_logo; }) > 0) decals_dirty_ = true;
 }
 
 
