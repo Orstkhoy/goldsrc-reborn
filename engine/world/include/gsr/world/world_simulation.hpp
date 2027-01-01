@@ -465,6 +465,7 @@ public:
     [[nodiscard]] bool player_has_suit() const noexcept { return player_has_suit_; }
     // Monsters leave a dead player alone, and scientists look at the health. Call before `step`.
     void set_player_health(f32 health) noexcept { player_health_ = health; }
+    void set_player_walk(Vec3 velocity_goldsrc) noexcept { player_walk_ = velocity_goldsrc; } // Where the keys want to go; pushes crates
     [[nodiscard]] bool player_is_held() const noexcept; // By a barnacle
     // What a trigger_camera shows instead of the player's view. In GoldSrc coordinates
     struct CameraView {
@@ -1341,6 +1342,7 @@ private:
     i32 crate_in_hand_ = -1; // the crate that the held use key pulls
     bool player_has_suit_ = false;
     f32 player_health_ = 100.0f;
+    Vec3 player_walk_{};
     bool is_deathmatch_ = false;
 };
 

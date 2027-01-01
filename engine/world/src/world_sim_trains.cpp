@@ -174,7 +174,8 @@ void WorldSimulation::step_train(BrushEntity& ent, f32 dt) {
     int guard = 0;
     while (budget > 1e-5f && ent.next_node >= 0 && ++guard <= 64) {
         PathNode& n = path_nodes_[static_cast<std::size_t>(ent.next_node)];
-        if (n.is_path_track && (n.spawnflags & 1) != 0) { // SF_PATH_DISABLED
+        // Only a track train knows disabled stops. For a func_train the same flag means that it waits there for the next trigger (c2a2e).
+        if (n.is_path_track && ent.kind != BrushEntityKind::Train && (n.spawnflags & 1) != 0) { // SF_PATH_DISABLED
             break;
         }
         const Vec3 target_pos{n.origin.x, n.origin.y, n.origin.z + ent.height_offset};
@@ -263,7 +264,7 @@ void WorldSimulation::step_train(BrushEntity& ent, f32 dt) {
                 n.fired_once = true;
             }
         }
-        if (!n.is_path_track && (n.spawnflags & 1) != 0) { // SF_CORNER_WAITFORTRIG
+        if ((!n.is_path_track || ent.kind == BrushEntityKind::Train) && (n.spawnflags & 1) != 0) { // SF_CORNER_WAITFORTRIG
             ent.moving = false;
         }
         ent.wait_timer = std::max(0.0f, n.wait);

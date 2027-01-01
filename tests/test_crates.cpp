@@ -129,6 +129,30 @@ void test_pull() {
     expect(e.moved(kInFront).y < -16.0f && math::length(e.moved(beside)) < 1.0f, "crates: the use key pulls one crate, not its neighbor as well");
 }
 
+// Standing next to a crate was enough to make it slide away.
+void test_who_pushes() {
+    const Thing close = crate({-24.0f, -283.0f, 0.0f}); // 1 unit in front of the player
+    Chamber c({close});
+    c.run(100);
+    expect(math::length(c.moved(close)) < 0.1f, "crates: a crate stays where it is next to a player who only stands there");
+    physics::MoveCommand sideways{};
+    sideways.right = 1.0f;
+    (void)c.stuck_frames(20, sideways);
+    expect(math::length(c.moved(close)) < 0.1f, "crates: and next to one who walks past");
+
+    const auto pushed = [](const std::string& friction) {
+        Thing t = crate({-24.0f, -283.0f, 0.0f});
+        t.keys = "\"friction\" \"" + friction + "\"\n";
+        Chamber d({t});
+        d.run(50, 1.0f);
+        return d.moved(t).y;
+    };
+    const f32 heavy = pushed("350");
+    const f32 light = pushed("200");
+    expect(heavy > 20.0f && heavy < 26.0f, "crates: a heavy crate is pushed slowly");
+    expect(light > 60.0f && light < 101.0f, "crates: a light one faster");
+}
+
 void test_things_in_the_way() {
     {
         const Thing behind = wall({-64.0f, -200.0f, 0.0f}); // 32 units behind the crate
@@ -420,6 +444,7 @@ void run_crate_tests() {
     test_item_breaks_crates();
     test_push();
     test_pull();
+    test_who_pushes();
     test_things_in_the_way();
     test_fall();
     test_float();
