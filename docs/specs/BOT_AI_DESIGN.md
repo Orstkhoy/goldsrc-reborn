@@ -1,8 +1,8 @@
 # GoldSrc Reborn — Next-Gen Smart Bots & Shared AI Core Design
 
-> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Baseline: **`v0.11.x`** (powering CS 1.6, HL1 Deathmatch, Hostage AI, Multiplayer Replicated Bots, and upcoming **`v0.12.0`** HL1 Campaign NPCs).
+> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Baseline: **`v0.11.x`** (powering CS 1.6, HL1 Deathmatch, Hostage AI, Multiplayer Replicated Bots, and since **`v0.11.7`** the HL1 Campaign characters).
 
-This specification defines the architecture of **`engine/ai/`** (`gsr_ai`) and its `engine/world/` integration, GoldSrc Reborn's shared, zero-allocation C++20 AI core powering Counter-Strike 1.6 tactical bots, Fear-driven Hostage AI, Half-Life 1 Deathmatch arena bots, and future Half-Life 1 Campaign squad/monster AI (HECU Marines, Scientists, Barneys, and Xen creatures).
+This specification defines the architecture of **`engine/ai/`** (`gsr_ai`) and its `engine/world/` integration, GoldSrc Reborn's shared, zero-allocation C++20 AI core powering Counter-Strike 1.6 tactical bots, Fear-driven Hostage AI, Half-Life 1 Deathmatch arena bots, and everybody who fights in the Half-Life 1 Campaign (soldiers, assassins, guards, aliens, and turrets).
 
 ## 1. Three-Layer Architecture
 
@@ -21,7 +21,7 @@ This specification defines the architecture of **`engine/ai/`** (`gsr_ai`) and i
    - **CS 1.6 Tactical & Hostage AI (`cs_tactical_adapter`, `#95`, `#100`):** Round-aware FullBuy/Eco/ForceBuy economy, dropped-rifle eco scavenging, per-weapon reload timers & finite ammo, `<= 96u` LOS C4 plant/defuse & 1v1 fake-defuse mindgames, utility pop-flash/smoke/HE lineups, and Fear/`PlayerMove` Hostage AI (`Idle`, `Following`, `Hesitant`, `Cowering`, `Rescued`, `Dead`) with hull-padded `func_hostage_rescue` zones, `148u` escort pull-in, and `260u` CT-spawn fallback (`#100`).
    - **HL1 Deathmatch Arena Adapter (`dm_arena_adapter`, `#50`, `#75`):** Authentic 9mm Handgun spawn + scavenging across all **14 HL1 weapons**, physical 3D rockets/bolts/M203/grenades & Gauss/Egon beam ribbons, `func_healthcharger`/`func_recharge` wall-station routing, `crossfire` siren bunker rush, and **Anti-Snowball Bounty Coalition**.
    - **Multiplayer Bot Replication & Lag Compensation (`#75`, `v0.11.4`):** Listen/dedicated servers replicate bots via `MsgType::BotSnapshot (15)` (`slot >= kBotSlotBase`), record 64-tick server bot pose rings for lerped `(0.5 * RTT) + cl_interp` multi-hitgroup lag compensation, and include bots in unified human+bot spectator cycling.
-   - **HL1 Campaign Adapter (`v0.12.0`):** HECU Marine squad flanking/grenade-flushing (`HG_*` barks), Scientist/Barney follow/cover AI, and Xen creature instincts.
+   - **HL1 Campaign Characters (`npc_brain.hpp`, `world_sim_brains.cpp`, `world_sim_places.cpp`, `#202`, `#205`, since `v0.11.7`):** Soldiers, assassins, guards, aliens and turrets use the same perception, aim, `SquadBlackboard` and Utility AI as the deathmatch bots, and walk with the movement of the campaign characters. A squad hears about an enemy `150` to `350 ms` after one member has seen them, and two members shoot at a time. Cover and flanks come from the `NavGraph` on maps without `info_node`. They do not use the Bounty Coalition or anything of Counter-Strike. Still open: an own attack for each alien (`v0.11.8`), and fear, anger and difficulty levels (`v0.11.9`).
 
 ## 2. CPU Budget & Multi-Rate Staggering
 

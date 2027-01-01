@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.6)](#latest-update-v0116-characters-that-look-right) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.7)](#latest-update-v0117-soldiers-who-think) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -27,7 +27,7 @@
 
 | Mode / Game | Status | Reality Check |
 | --- | --- | --- |
-| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable (Planned for `v0.12.0`)** | Early intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with controllable trams/turrets, all 14 HL1 weapons, optional Hardware RT lighting, and rich `sentences.txt` VOX audio, and monsters, bosses, helicopters and companions since `v0.11.5`. Characters move with their real animations since `v0.11.6`. Soldiers and aliens are still simple, and nobody has played it from start to end yet. That is the goal of **`v0.12.0`**. |
+| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable (Planned for `v0.12.0`)** | Early intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with controllable trams/turrets, all 14 HL1 weapons, optional Hardware RT lighting, and rich `sentences.txt` VOX audio, and monsters, bosses, helicopters and companions since `v0.11.5`. Characters move with their real animations since `v0.11.6`. Soldiers fight as a squad since `v0.11.7`. Aliens have no attacks of their own yet, and nobody has played it from start to end. That is the goal of **`v0.12.0`**. |
 | **Half-Life 1 Deathmatch (`crossfire`, `subtransit`, `rapidcore`, etc.)** | 🟢 **Mostly Playable** | Complete **14-weapon HL1 arsenal** (including Hornet Gun, Laser Tripmine & Snark), retail `pak0.pak` & loose `/valve/` installs, optional **Hardware Ray Tracing + DLSS-RR / FSR + `.zip` HD Texture Packs**, controllable `func_tracktrain` trams & `func_tank*` turrets/mortars, `room_type` DSP reverb & MP3 music, 7-hitgroup Studio OBB hitboxes, `impulse 201` (`T`) sprays, **Rust AI Debug Studio** (`F4`) + Live PiP Bot Camera, and `crossfire` nuke work. |
 | **Counter-Strike 1.6 (Bots / Surf / Multiplayer)** | 🟢 **Mostly Playable (Alpha)** | Fixed `#99` combat hitboxes/distance falloff/unarmored legs/dropped silencer & `#100` hull-padded/CT-spawn hostage rescue zones, optional **Hardware Ray Tracing + DLSS / FSR + `.zip` HD Texture Packs**, `FireBullets3` wallbangs, 2D `KickBack` recoil, `3.0x` knife backstabs, VGUI2 Buy/Team/Class/Radio menus, 6-tab Options, Nightvision (`N`), Smart Bots, and 100 Hz surf physics work. |
 | **Multiplayer (LAN / Internet / `gsr_relay`)** | 🟢 **Mostly Playable (Alpha)** | Authoritative CS 1.6 round/economy/buy/C4 director & HL1 DM/Co-op (`--host` & `--dedicated`), unified 44-weapon sync, lerped `(0.5*RTT)+cl_interp` multi-hitgroup lag comp (players + bots), zero-account **`GSR-` Room Codes**, Desktop + Android 16 kHz Push-to-Talk voice chat, HTTP FastDL / UDP `.bsp` downloads, `gsr_relay` STUN + `RelayForward` NAT traversal, `mapcycle.txt` + `rtv`/`nominate`, `impulse 201` sprays, and human+bot spectator cycling work. |
@@ -44,9 +44,9 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.6-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.11.6-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
-| **Linux x64** | `goldsrc-reborn-v0.11.6-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.7-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.11.7-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.11.7-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 > **macOS is paused until `v1.0.0`.** `v0.11.4` is the last release with a macOS package. The Metal backend stays in the source tree, but it is not built or tested.
 
@@ -54,20 +54,22 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 ---
 
-## Latest Update: `v0.11.6` (Characters That Look Right)
-- **Characters (`#200`):** Scientists sit on their chairs, soldiers aim, turrets unfold, and everybody walks and runs as fast as their feet go.
-- **Lift and crates (`#199`):** The lift of On A Rail (`c2a2e`) works, and crates only move when you walk into them.
-- **New since `v0.11.5`:** Bosses, helicopters, characters that open doors, carts that can be driven, and servers where you see what the others do.
+## Latest Update: `v0.11.7` (Soldiers Who Think)
+- **Soldiers and the AI (`#202`, `#204`, `#205`):** Soldiers fight as a squad, and everybody in the campaign who fights thinks like the deathmatch bots.
+- **Counter-Strike rounds (`#206`):** A new round starts without the blood and bullet holes of the last one, and everybody on a server plays the same round.
+- **Saved games (`#207`):** Lamps, sounds, messages and crates are as you saved them.
+- **Maps (`#203`):** Water rises and falls, belts change their direction, and snark nests are no longer empty.
 
 See the full notes in [**`CHANGELOG.md`**](CHANGELOG.md).
 
-> **Up Next:** small campaign updates, next **`v0.11.7`: Soldiers**, on the way to **`v0.12.0`: Playable Half-Life 1 Campaign** (`c0a0` to `c5a1`). See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
+> **Up Next:** small campaign updates, next **`v0.11.8`: Aliens**, on the way to **`v0.12.0`: Playable Half-Life 1 Campaign** (`c0a0` to `c5a1`). See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 to v0.11.5.2)</strong> (click to expand)</summary>
+<summary><strong>Previous Releases (v0.9.0 to v0.11.6)</strong> (click to expand)</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.11.6`** | Characters That Look Right: characters move with their real animations and at their own pace (`#200`), and the lift of On A Rail works (`#199`) |
 | **`v0.11.5.2`** | Playing Together Hotfix: players see the shots, blood and direction of the others (`#197`), jump pads and the long jump work on servers (`#195`), Counter-Strike starts a server from its menu, and guests cannot cheat (`#196`) |
 | **`v0.11.5.1`** | Menu & Server List Hotfix (`#192`): New Game, Find Servers and Create Server are back in the main menu, joining no longer gives up too early, and the server list says why it is empty |
 | **`v0.11.5`** | Monsters, Bosses & Helicopters: tentacles, Gonarch, Nihilanth, Apache and Osprey (`#178`, `#180`, `#182`), characters that open doors and walk around corners (`#181`), an ending that ends (`#184`), and a tram with its guard, carts and zones that work (`#187` to `#191`) |
@@ -125,7 +127,7 @@ See **[CHANGELOG.md](CHANGELOG.md)** for the complete version history from `v0.1
 ## Controls
 
 <details>
-<summary><strong>Desktop (Windows, macOS & Linux) & Console Commands</strong></summary>
+<summary><strong>Desktop (Windows & Linux) & Console Commands</strong></summary>
 
 | Input | Action |
 | --- | --- |

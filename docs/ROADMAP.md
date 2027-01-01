@@ -21,7 +21,6 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 | Version | Theme | Done when |
 | :--- | :--- | :--- |
-| **`v0.11.7`** | **Soldiers** | Dead soldiers leave their weapon. They have a field of view and hear noises, fire bursts with spread, reload, throw grenades, move, take cover, act as a squad and shout (`HG_*`), and fight against aliens |
 | **`v0.11.8`** | **Aliens** | Every kind has its own attack: leap, shock wave, spit, lightning, hornets, flames |
 | **`v0.11.9`** | **Friends & Difficulty** | Scientists and guards talk, fear and get angry. Easy, normal and hard differ |
 | **`v0.11.10`** | **Every Chapter Played** | A person has played every chapter, and nothing blocks the way |
@@ -37,7 +36,7 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
   - Shipped all **14 Half-Life 1 weapons** (including `weapon_hornetgun`, `weapon_tripmine`, and `weapon_snark` in `v0.11.4`), [`#37`](https://github.com/Orstkhoy/goldsrc-reborn/issues/37) (`c0a0d` 1:1 tram rider carry), [`#38`](https://github.com/Orstkhoy/goldsrc-reborn/issues/38) (`c0a0e` parented tram cabin door & Barney sequence), and [`#65`](https://github.com/Orstkhoy/goldsrc-reborn/issues/65) (`c1a0d` glass-gated HEV Suit pedestal + `HEV_AAx` boot sequence).
 - **Deliverables:**
   - Full `scripted_sequence`, `multisource`, `trigger_changelevel`, `info_landmark`, and cross-chapter `GSR_SAVE_V1` Save/Load parity across `c0a0`–`c5a1`.
-  - **Campaign Squad & Monster AI (`gsr_ai`):** Squad-coordinated HECU Marine flanking, grenade flush, and cover use (`HG_*` barks); Scientist and Barney ally follow/wait/combat; and Xen monster behaviors (`monster_headcrab`, `monster_zombie`, `monster_houndeye`, `monster_bullchicken`, `monster_alien_slave`, `monster_alien_grunt`, `monster_gargantua`, `monster_nihilanth`).
+  - **Campaign Squad & Monster AI (`gsr_ai`):** The soldiers shipped in `v0.11.7` (`#202`, `#205`). Still open are how scientists and guards feel and talk, and the own attacks of the monsters (`monster_headcrab`, `monster_zombie`, `monster_houndeye`, `monster_bullchicken`, `monster_alien_slave`, `monster_alien_grunt`, `monster_gargantua`, `monster_nihilanth`).
 
 ---
 
@@ -68,6 +67,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.11.7`** | **Soldiers Who Think (`#202` to `#207`):** Soldiers see, hear, reload, throw grenades, shout and work as a squad, everybody who fights has the AI of the deathmatch bots, water and belts move, a new round of Counter-Strike starts clean and is the same for everybody on a server, and a loaded game is complete |
 | **`v0.11.6`** | **Characters That Look Right (`#199`, `#200`):** Characters use the animations that their models mark, scientists sit on their chairs, turrets unfold, bodies lie on the floor, everybody moves as fast as their feet go, the lift of On A Rail works, and crates only move when somebody walks into them |
 | **`v0.11.5.2`** | **Playing Together Hotfix (`#195` to `#197`):** Players see the shots, the blood and the direction of the others, jump pads and the long jump work on servers, Counter-Strike starts a server from its menu, and guests cannot cheat |
 | **`v0.11.5.1`** | **Menu & Server List Hotfix (`#192`):** New Game, Find Servers and Create Server are back in the main menu, joining no longer gives up too early on fast PCs, and the server list says why it is empty |
