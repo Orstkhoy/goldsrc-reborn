@@ -1,6 +1,6 @@
 # GoldSrc Reborn — Compatibility & Playability Matrix
 
-Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, **Multiplayer**, and classic GoldSrc mods on **`v0.11.5.2` (Early Alpha)**.
+Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, **Multiplayer**, and classic GoldSrc mods on **`v0.11.6` (Early Alpha)**.
 Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Report** tab to submit a pre-filled report!
 
 ## Overall Playability Summary
@@ -29,7 +29,7 @@ Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Repo
 | --- | --- | --- |
 | **Black Mesa Inbound (`c0a0`–`c0a0e`)** | 🟡 **WIP / Partial** | Empty-handed spawn fixed (`#39`), tram `wheels` orientation and blast doors work; 1:1 `c0a0d` tram carry (`#37`) and `c0a0e` parented tram cabin door & Barney sequence (`#38`) fixed. The tram ride works from start to end (`#140`). |
 | **Anomalous Materials (`c1a0`–`c1a0e`)** | 🟡 **WIP / Partial** | Glass-gated HEV suit pedestal (`#65`), Barney `multisource` suit gate, 4 scientist heads, solid NPC hulls/walking, eye scanners, elevator, button, and crystal cart work. |
-| **Later Campaign Chapters (`c1a1`–`c5a1`)** | 🔴 **Not Playable** | Scheduled for **`v0.12.0 — Playable Half-Life 1 Campaign`** (the steps on the way are in [`ROADMAP.md`](ROADMAP.md)). Monsters, bosses and helicopters are there since `v0.11.5`, but still simple. |
+| **Later Campaign Chapters (`c1a1`–`c5a1`)** | 🔴 **Not Playable** | Scheduled for **`v0.12.0 — Playable Half-Life 1 Campaign`** (the steps on the way are in [`ROADMAP.md`](ROADMAP.md)). Monsters, bosses and helicopters are there since `v0.11.5`, but still simple. Characters move with their real animations since `v0.11.6`. |
 | **Hazard Course (`t0a0`–`t0a0d`)** | 🟢 **Mostly Playable** | Empty-handed start (`#44`), `+0`/`+a` obstacle wall lights (`#45`), spinning bridge wheel (`#46`), breakable crates (`#47`), firing range targets & exit gates (`#48`), elevator changelevel (`#49`), Long Jump, ladders, water, and hologram voice queue work. |
 | **Deathmatch (`crossfire`, `boot_camp`, `rapidcore`, `datacore`)** | 🟢 **Mostly Playable** | Complete **14-weapon HL1 arsenal** (Crowbar, 9mm, .357, MP5+M203, SPAS-12, Crossbow, RPG, Tau Cannon, Gluon Gun, Hivehand/Hornet Gun, Hand Grenade, Satchel Charge, Laser Tripmine, Snark), optional Hardware RT + DLSS/FSR + `.zip` HD packs, wall chargers, AI Debug Studio (`F4`) + Live PiP Bot Camera, Bounty Coalition, `impulse 201` sprays, and `crossfire` nuke. |
 

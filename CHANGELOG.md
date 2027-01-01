@@ -5,6 +5,61 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
+## v0.11.6: Characters That Look Right
+Scientists sit on their chairs, soldiers aim at you, turrets unfold, and the lift of On A Rail finally goes up.
+
+**In short:** the characters of the campaign move like they should. This is the first of the small campaign updates on the way to a playable campaign in `v0.12.0`. Careful: soldiers and many aliens run much faster than before.
+
+### Characters (`#200`)
+- **The right animations:** the models say what each animation is for, and the game now listens to them. Before, it guessed by the name. That is why soldiers fired while hanging on a rope that was not there.
+- **Soldiers** stand and aim when they shoot, with the pose for their gun.
+- **Alien slaves** charge their lightning before they shoot. Aliens with different attacks for close and far use both.
+- **Everybody walks and runs as fast as their feet go,** so nobody glides over the floor. Who chases you runs. Friends walk with you, and run when they fall behind.
+- **Scientists sit on their chairs.** Before, they stood in the air or sank into the floor.
+- **Turrets** unfold before they shoot and fold up again. The small turret has its own model.
+- **Dead bodies lie on the floor,** in the pose that the map asks for. 27 of 133 hung in the air.
+- Nobody turns around in a single frame any more, and baby headcrabs look like baby headcrabs.
+
+### Lift and crates (`#199`)
+- **The lift on `c2a2e` (On A Rail) works.** It never left. Now it goes up, waits, and comes down again.
+- **Crates stay where they are** until you walk into them. Before, they slid away from everybody who stood next to them. Heavy crates are slower, as the map says.
+
+### How fast they are now
+| Character | Before | Now |
+| :--- | :--- | :--- |
+| Soldier | 130 | 304 |
+| Houndeye | 140 | 410 |
+| Alien slave | 115 | 172 |
+| Zombie | 82 | 72 |
+| Headcrab | 120 | 50 |
+| You, running | 320 | 320 |
+
+### Known limits
+- **The campaign is not playable from start to end yet.** That is the goal of `v0.12.0`.
+- Soldiers with a shotgun hold it the right way, but it still looks like an MP5. Soldiers and their weapons are the topic of `v0.11.7`.
+- There is no choice between easy, normal and hard yet.
+- macOS is paused until `v1.0.0`.
+
+### For developers
+- `npc_animation.cpp` chooses the animations by the activities in the models, and `npc_pace_of` reads how fast their feet go.
+- `WorldSimulation::settle_bodies` puts dead bodies and sitting characters in place, after the movable things of a map exist.
+- The small structs of `world_simulation.hpp` moved to `world_events.hpp`.
+- Android `versionCode = 70`.
+
+### How it was tested
+- All engine and QA tests pass on Windows. Without the fixes, the new tests fail.
+- All 120 walks of the scripted scenes on the 96 campaign maps, each started on its own: 118 arrive within 30 seconds, and the other two only have a long way.
+- A player next to every crate of 43 maps: 399 of 511 slid away before, none does now.
+- Scientists, soldiers, a turret and bodies compared with `v0.11.5.1` in the real window (DirectX 12), and played by hand before the release.
+- **Not checked:** Vulkan and Linux in the window, and the whole campaign in one go.
+
+### Updating from `v0.11.5.2`
+- Your saves and settings keep working. On Windows and Linux, unpack the new version into its own folder and start it from there.
+
+**All changes:** [`v0.11.5.2...v0.11.6`](https://github.com/Orstkhoy/goldsrc-reborn/compare/v0.11.5.2...v0.11.6)
+
+---
+
 ## v0.11.5.2: Playing Together Hotfix
 You can see what the other players do, jump pads throw you into the air on a server, and Counter-Strike can start a server from its menu.
 
