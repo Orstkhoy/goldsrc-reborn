@@ -115,7 +115,7 @@ void WorldSimulation::step_apache(NpcEntity& npc, const NpcFrame& f) {
         const f32 off = hits ? 0.0f : (shot % 2 == 0 ? 40.0f : -40.0f);
         push_beam_fx(nose, {enemy.pos.x - ahead.y * off, enemy.pos.y + ahead.x * off, enemy.pos.z}, 0.06f, 255, 210, 120);
         play_npc_sound(npc, npc.sound_attack, 0.7f);
-        if (hits) hurt_npc_enemy(npc.enemy_id, npc.attack_damage);
+        if (hits) hurt_npc_enemy(npc, npc.attack_damage);
     }
     if (npc.special_cooldown <= 0.0f && npc_shots_.size() + 2 <= kMaxNpcShots) {
         npc.special_cooldown = kApacheRocketSeconds;

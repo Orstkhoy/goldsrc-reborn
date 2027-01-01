@@ -78,6 +78,10 @@ void HumanMotor::push_target_sample(Vec3 target_pos_g, f32 now_s, i32 target_id)
         lag_count_ = 0;
         lag_target_id_ = target_id;
     }
+    if (lag_count_ > 0) {
+        const auto& last = lag_ring_[(lag_head_ + kLagBufferSize - 1u) % kLagBufferSize];
+        if (now_s >= last.time_s && now_s - last.time_s < kLagSampleGapS) return;
+    }
     lag_ring_[lag_head_] = {target_pos_g, now_s};
     lag_head_ = (lag_head_ + 1u) % kLagBufferSize;
     if (lag_count_ < kLagBufferSize) {

@@ -248,6 +248,20 @@ constexpr i32 kFirstWaterId = 9000; // Below the ids of NPCs, and above those of
 
 // The NPC that a monster_* entity describes. Empty when the class is unknown or the entity has no origin.
 [[nodiscard]] std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id);
+void set_up_soldier(NpcEntity& npc); // Its gun, head and senses, by the keys of the map
+
+// Everybody fights the other side. Soldiers and aliens also fight each other.
+[[nodiscard]] bool are_enemies(const NpcEntity& a, const NpcEntity& b) noexcept;
+
+inline void move_pickup(WorldSimulation::PickupItem& pk, Vec3 to_goldsrc) {
+    const Vec3 by = physics::BspCollisionWorld::goldsrc_to_yup(math::sub(to_goldsrc, pk.origin_goldsrc));
+    pk.origin_goldsrc = to_goldsrc;
+    for (auto& v : pk.base_vertices) {
+        v.pos[0] += by.x;
+        v.pos[1] += by.y;
+        v.pos[2] += by.z;
+    }
+}
 // The same for things that only stand there, like plants and cockroaches
 [[nodiscard]] std::optional<NpcEntity> make_scenery(const formats::BspEntityData& ent, i32 id);
 

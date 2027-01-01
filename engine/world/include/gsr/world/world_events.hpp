@@ -222,6 +222,25 @@ struct SentenceEvent {
     Vec3 position_yup{};
     f32 volume = 1.0f;
     bool spatial = true;
+    bool one_of_group = false; // Any of the sentences with this name and a number. Not said while somebody else speaks
+};
+
+// A bullet of a soldier, for the eyes. Its damage is done already.
+struct NpcBulletEvent {
+    enum class Hit : u8 { Nothing, Wall, Mover, Body, Player };
+    Vec3 from_goldsrc{};
+    Vec3 to_goldsrc{};
+    Vec3 normal_goldsrc{0.0f, 0.0f, 1.0f};
+    Hit hit = Hit::Nothing;
+    bool first = false; // Of a shot with several pellets
+};
+
+// A grenade leaves the hand or the launcher of a soldier
+struct NpcGrenadeEvent {
+    Vec3 pos_goldsrc{};
+    Vec3 velocity_goldsrc{};
+    f32 fuse = 3.5f;
+    bool launched = false; // Explodes where it hits
 };
 
 // A snark slips out of its nest

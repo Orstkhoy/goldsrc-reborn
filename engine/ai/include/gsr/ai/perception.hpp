@@ -17,6 +17,7 @@ struct ThreatMemory {
     Vec3 last_known_vel_g{};
     f32 last_seen_time_s = -100.0f;
     f32 first_seen_time_s = -100.0f;
+    f32 visible_since_s = -100.0f; // Without a break
     f32 awareness = 0.0f;        // 0..1: >= 0.45 triggers orient turn, >= 1.0 + foveal unlocks fire
     bool visible_now = false;
     bool in_fovea = false;

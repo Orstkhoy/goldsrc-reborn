@@ -463,7 +463,7 @@ void WorldSimulation::step_env_beams(
             const Vec3 nmin{npc.origin_goldsrc.x - npc.radius, npc.origin_goldsrc.y - npc.radius, npc.origin_goldsrc.z};
             const Vec3 nmax{npc.origin_goldsrc.x + npc.radius, npc.origin_goldsrc.y + npc.radius, npc.origin_goldsrc.z + npc.height};
             if (segment_intersects_aabb(fx.origin_goldsrc, end_g, nmin, nmax, hit_t)) {
-                (void)damage_npc(npc.id, tick_dmg);
+                (void)damage_npc(npc.id, tick_dmg, kNobody);
                 hit_any = true;
             }
         }

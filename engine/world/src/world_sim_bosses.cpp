@@ -375,7 +375,7 @@ void WorldSimulation::step_big_momma(NpcEntity& npc, const NpcFrame& f) {
         npc.state = NpcState::Attack;
         npc.attack_cooldown = 1.2f;
         play_npc_sound(npc, npc.sound_attack, 1.0f);
-        hurt_npc_enemy(npc.enemy_id, npc.attack_damage);
+        hurt_npc_enemy(npc, npc.attack_damage);
         return;
     }
     if (npc_shots_.size() >= kMaxNpcShots) return;
