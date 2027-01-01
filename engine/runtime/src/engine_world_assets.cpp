@@ -165,22 +165,6 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
     bool any_npc_render_dirty = false;
 
     const auto& npcs = world_sim_.npcs();
-    auto find_seq = [](const formats::Mdl10Model& mdl, std::initializer_list<const char*> kws) -> std::optional<u32> {
-        // Pass 1: match keyword among sequences that actually have decoded animation data
-        for (u32 i = 0; i < static_cast<u32>(mdl.sequences.size()); ++i) {
-            if (!mdl.sequences[i].has_anim_data) continue;
-            const std::string lower = formats::to_lower_ascii(mdl.sequences[i].name);
-            for (const char* kw : kws) {
-                if (lower.find(kw) != std::string::npos) return i;
-            }
-        }
-        // Pass 2: fallback to first sequence with valid animation data (never freeze on unloaded seqgroup)
-        for (u32 i = 0; i < static_cast<u32>(mdl.sequences.size()); ++i) {
-            if (mdl.sequences[i].has_anim_data) return i;
-        }
-        return std::nullopt;
-    };
-
     for (auto& inst : animated_studios_) {
         u32 seq_idx = 0u;
         f32 pose_time = time_seconds;
@@ -194,7 +178,12 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                 npc_visible = npc.visible;
                 inst.origin_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
                 if (inst.fallback_local_verts.empty()) inst.origin_yup.y += npc.model_offset_z;
-                inst.yaw_radians = npc.yaw_radians;
+                const f32 passed = inst.npc_clock >= 0.0f ? std::clamp(npc.anim_time - inst.npc_clock, 0.0f, 0.25f) : 0.0f;
+                const bool turns = npc.kind == world::NpcKind::Walker && npc.alive && inst.npc_clock >= 0.0f;
+                inst.npc_clock = npc.anim_time;
+                const f32 to_turn = std::remainder(npc.yaw_radians - inst.yaw_radians, 2.0f * math::kPi);
+                constexpr f32 kTurnSpeed = 6.0f; // Nobody turns around in one frame
+                inst.yaw_radians = turns ? inst.yaw_radians + std::clamp(to_turn, -kTurnSpeed * passed, kTurnSpeed * passed) : npc.yaw_radians;
                 const u8 want_blend = (npc.rendermode == 1u || npc.rendermode == 2u) ? 1u
                                     : ((npc.rendermode == 3u || npc.rendermode == 5u) ? 2u
                                        : ((npc.renderfx != 0u && npc.renderfx != 14u) ? 1u : 0u));
@@ -273,24 +262,15 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                         if (npc.playing_script && npc.sequence_time >= 1.5f) {
                             world_sim_.notify_npc_script_finished(npc.id);
                         }
-                        if (npc.state == world::NpcState::Dead || !npc.alive) {
-                            seq_idx = find_seq(*inst.model, {"die", "death", "dead"}).value_or(0u);
+                        step_npc_animation(inst.animation, *inst.model, npc, passed);
+                        seq_idx = static_cast<u32>(std::max(0, inst.animation.sequence));
+                        pose_time = inst.animation.time;
+                        if (inst.animation.holds_end) {
                             const auto& sq = inst.model->sequences[seq_idx];
-                            const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1)
-                                ? static_cast<f32>(sq.num_frames - 1) / sq.fps
-                                : 0.0f;
-                            pose_time = std::min(npc.anim_time, dur);
-                        } else if (npc.state == world::NpcState::Attack) {
-                            seq_idx = find_seq(*inst.model, {"attack", "shoot", "bite", "jump", "claw", "zap"}).value_or(0u);
-                        } else if (npc.state == world::NpcState::Chase) {
-                            seq_idx = find_seq(*inst.model, {"run", "walk", "scurry"}).value_or(0u);
-                        } else if (npc.classname == "cycler") {
-                            seq_idx = 0u;
-                        } else if (npc.moving) {
-                            seq_idx = find_seq(*inst.model, {"walk", "run", "scurry", "limp"}).value_or(0u);
-                        } else {
-                            seq_idx = find_seq(*inst.model, {"idle", "stand"}).value_or(0u);
+                            pose_time = (sq.fps > 1e-3f) ? std::min(pose_time, static_cast<f32>(std::max(1u, sq.num_frames) - 1u) / sq.fps) : 0.0f;
                         }
+                    } else {
+                        inst.animation = {};
                     }
                 }
                 break;

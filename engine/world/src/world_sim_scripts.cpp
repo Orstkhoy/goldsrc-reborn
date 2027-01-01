@@ -125,7 +125,9 @@ void WorldSimulation::trigger_scripted_sequence(ScriptedSequence& sq, int depth)
     if ((sq.move_to == 1 || sq.move_to == 2) && sq.has_origin) {
         npc->has_script_move_target = true;
         npc->script_move_target = sq.origin_goldsrc;
-        npc->script_move_speed = (sq.move_to == 2) ? std::max(npc->move_speed * 1.6f, 150.0f) : std::max(npc->move_speed, 80.0f);
+        const bool runs = sq.move_to == 2;
+        npc->script_move_speed = npc->walk_pace > 0.0f ? npc_speed(*npc, runs)
+                               : runs ? std::max(npc->move_speed * 1.6f, 150.0f) : std::max(npc->move_speed, 80.0f);
         npc->pending_play_sequence = sq.play_sequence;
         npc->active_sequence_name.clear();
         return;
