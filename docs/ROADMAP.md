@@ -21,7 +21,6 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 | Version | Theme | Done when |
 | :--- | :--- | :--- |
-| **`v0.11.6`** | **Characters That Look Right** | Characters use the animations that their models mark for walking, running, attacking and dying. Scientists sit on their chairs, turrets unfold, and everybody turns smoothly |
 | **`v0.11.7`** | **Soldiers** | Dead soldiers leave their weapon. They have a field of view and hear noises, fire bursts with spread, reload, throw grenades, move, take cover, act as a squad and shout (`HG_*`), and fight against aliens |
 | **`v0.11.8`** | **Aliens** | Every kind has its own attack: leap, shock wave, spit, lightning, hornets, flames |
 | **`v0.11.9`** | **Friends & Difficulty** | Scientists and guards talk, fear and get angry. Easy, normal and hard differ |
@@ -69,6 +68,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.11.6`** | **Characters That Look Right (`#199`, `#200`):** Characters use the animations that their models mark, scientists sit on their chairs, turrets unfold, bodies lie on the floor, everybody moves as fast as their feet go, the lift of On A Rail works, and crates only move when somebody walks into them |
 | **`v0.11.5.2`** | **Playing Together Hotfix (`#195` to `#197`):** Players see the shots, the blood and the direction of the others, jump pads and the long jump work on servers, Counter-Strike starts a server from its menu, and guests cannot cheat |
 | **`v0.11.5.1`** | **Menu & Server List Hotfix (`#192`):** New Game, Find Servers and Create Server are back in the main menu, joining no longer gives up too early on fast PCs, and the server list says why it is empty |
 | **`v0.11.5`** | **Monsters, Bosses & Helicopters (`#178`, `#180` to `#184`, `#187` to `#191`):** Tentacles, Gonarch, Nihilanth, Apache, Osprey, Ichthyosaur and many small monsters, characters that open doors and walk around corners, companions across maps, soda cans and bubbles, a guard who opens the tram, carts that can be driven, zones with their real shape, and an ending that ends |
