@@ -966,6 +966,10 @@ private:
     [[nodiscard]] std::optional<BodyOnLine> body_on_line(Vec3 from_g, Vec3 to_g, int shooter_slot) const;
     [[nodiscard]] std::optional<Vec3> laser_dot_of_other(int slot) const;
     void show_shot_of_other(const net::RemoteWeaponFireEvent& shot);
+    // What one sees and hears of soldiers. See engine_npc_fx.cpp.
+    void show_fights_of_soldiers();
+    void warn_of_grenades();
+    [[nodiscard]] std::string pick_sentence(std::string_view group);
     void show_projectile_of_other(const net::NetProjectileEvent& event);
     [[nodiscard]] bool hits_other_player(const ActiveProjectile& pr, Vec3 next_g, f32 nearest);
     struct ActiveExplosion {
@@ -1125,6 +1129,7 @@ private:
     std::vector<ScreenTitle> screen_titles_;
     std::unordered_map<std::string, std::vector<SentenceToken>> sentences_map_;
     std::deque<QueuedVoiceClip> sentence_queue_;
+    u32 sentence_pick_ = 1u;
     f32 sentence_wait_timer_ = 0.0f;
     bool has_suit_ = true;
 

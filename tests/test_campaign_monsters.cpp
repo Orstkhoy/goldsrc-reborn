@@ -31,7 +31,7 @@ void test_prisoner() {
 }
 
 void test_waiting() {
-    Sim seen({monster("monster_zombie", {{"spawnflags", "1"}})});
+    Sim seen({monster("monster_zombie", {{"spawnflags", "1"}, {"angle", "270"}})});
     seen.player = kNear;
     seen.look = {0.0f, -1.0f, 0.0f};
     seen.run(3.0f);
@@ -55,7 +55,7 @@ void test_waiting() {
     provoked.run(3.0f);
     expect(provoked.hits > 0, "npc: pain provokes it");
 
-    Sim script({monster("monster_zombie", {{"spawnflags", "128"}, {"targetname", "z"}}),
+    Sim script({monster("monster_zombie", {{"spawnflags", "128"}, {"targetname", "z"}, {"angle", "270"}}),
                 entity("scripted_sequence", {{"targetname", "go"}, {"m_iszEntity", "z"}, {"origin", "0 40 0"}})});
     script.player = kNear;
     script.run(3.0f);
@@ -158,7 +158,7 @@ void test_friends() {
 
 // A door of the test chamber, 128 wide and 112 high, stands between the player and a soldier.
 void test_line_of_sight() {
-    Chamber c({monster("monster_human_grunt", {{"origin", "0 -450 0"}}),
+    Chamber c({monster("monster_human_grunt", {{"origin", "0 -450 0"}, {"angle", "90"}}),
                entity("func_door", {{"targetname", "d"}, {"model", "*2"}, {"origin", "0 -720 0"}, {"angle", "-1"}, {"wait", "-1"}, {"speed", "400"}})});
     c.run(200);
     const auto& grunt = c.sim().npcs().at(0);

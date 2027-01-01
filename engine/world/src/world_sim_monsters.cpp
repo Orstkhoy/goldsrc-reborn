@@ -62,6 +62,23 @@ bool set_up_flyer(NpcEntity& npc, const std::string& cls, i32 flags) {
 
 } // namespace
 
+// Of the hostile characters, these fight each other. Everybody else only minds the player and the player's friends.
+enum class Side : u8 { None, Military, Alien };
+
+static Side side_of(const NpcEntity& npc) noexcept {
+    if (npc.faction != NpcFaction::Hostile) return Side::None;
+    if (npc.is_soldier || npc.kind == NpcKind::Turret || npc.classname == "monster_human_assassin") return Side::Military;
+    constexpr std::array kAliens{"monster_headcrab", "monster_babycrab", "monster_zombie", "monster_houndeye", "monster_bullchicken",
+                                 "monster_alien_slave", "monster_vortigaunt", "monster_alien_grunt", "monster_alien_controller", "monster_gargantua"};
+    return std::find(kAliens.begin(), kAliens.end(), npc.classname) != kAliens.end() ? Side::Alien : Side::None;
+}
+
+bool are_enemies(const NpcEntity& a, const NpcEntity& b) noexcept {
+    if (a.faction != b.faction) return true;
+    const Side side = side_of(a), other = side_of(b);
+    return side != Side::None && other != Side::None && side != other;
+}
+
 std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
     const std::string& cls = ent.classname;
     Vec3 org_g{};
@@ -121,6 +138,7 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
         npc.sound_pain = "scientist/sci_pain1.wav";
         npc.sound_die = "scientist/sci_die1.wav";
     } else if (cls == "monster_headcrab" || cls == "monster_babycrab") {
+        npc.view_cone = 0.5f;
         npc.model_path = cls == "monster_babycrab" ? "models/baby_headcrab.mdl" : "models/headcrab.mdl";
         npc.faction = NpcFaction::Hostile;
         npc.max_health = 20.0f; npc.move_speed = 120.0f;
@@ -130,6 +148,7 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
         npc.sound_pain = "headcrab/hc_pain1.wav";
         npc.sound_die = "headcrab/hc_die1.wav";
     } else if (cls == "monster_zombie") {
+        npc.view_cone = 0.5f;
         npc.model_path = "models/zombie.mdl";
         npc.faction = NpcFaction::Hostile;
         npc.max_health = 50.0f; npc.move_speed = 82.0f;
@@ -148,6 +167,7 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
         npc.sound_pain = "hgrunt/gr_pain1.wav";
         npc.sound_die = "hgrunt/gr_die1.wav";
     } else if (cls == "monster_houndeye") {
+        npc.view_cone = 0.5f;
         npc.model_path = "models/houndeye.mdl";
         npc.faction = NpcFaction::Hostile;
         npc.max_health = 30.0f; npc.move_speed = 140.0f;
@@ -175,6 +195,7 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
         npc.sound_pain = "aslave/slv_pain1.wav";
         npc.sound_die = "aslave/slv_die1.wav";
     } else if (cls == "monster_alien_grunt") {
+        npc.view_cone = 0.2f;
         npc.model_path = "models/agrunt.mdl";
         npc.faction = NpcFaction::Hostile;
         npc.max_health = 90.0f; npc.move_speed = 100.0f;
@@ -374,6 +395,8 @@ void apply_npc_keys(NpcEntity& npc, const formats::BspEntityData& ent, i32 flags
         get_kv_float(ent.kv, "triggercondition", get_kv_float(ent.kv, "TriggerCondition", 0.0f)));
     npc.spawn_origin_goldsrc = npc.origin_goldsrc;
     npc.hits_monsterclip = (flags & kHitsMonsterClip) != 0;
+    if (npc.classname == "monster_human_grunt" || npc.classname == "monster_grunt_repel") set_up_soldier(npc);
+    if (npc.kind != NpcKind::Walker) npc.view_cone = -1.0f;
     if (npc.kind == NpcKind::Apache || npc.kind == NpcKind::Osprey) {
         npc.hits_monsterclip = false;           // The flag means something else for them,
         npc.path_start = std::exchange(npc.target, {}); // and so does `target`
@@ -473,21 +496,38 @@ bool WorldSimulation::find_npc_enemy(i32 id, const NpcFrame& f, NpcEnemy& out) c
 
 // Walls block the view. Other NPCs do not.
 bool WorldSimulation::npc_sees(const NpcEntity& npc, const NpcEnemy& enemy, const NpcFrame& f) const noexcept {
-    if (f.collision == nullptr) return true;
-    const auto clear = [&](Vec3 from, Vec3 to) {
-        i32 ignored = npc_solid_id(npc.id);
-        for (int i = 0; i < 4; ++i) {
-            const auto tr = f.collision->trace_hull_ignoring(from, to, 0u, ignored);
-            if (tr.start_solid || tr.all_solid) return false;
-            if (tr.fraction >= 0.999f || tr.hit_entity_id == npc_solid_id(enemy.id)) return true;
-            if (tr.hit_entity_id > npc_solid_id(0)) return false;
-            ignored = tr.hit_entity_id;
-            from = tr.end_pos;
-        }
-        return false;
-    };
     const Vec3 eye{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.75f};
-    return clear(eye, enemy.pos) || (enemy.id == kNpcEnemyPlayer && clear(eye, f.player_eye));
+    return is_free_view(eye, enemy.pos, npc_solid_id(npc), f, npc_solid_id(enemy.id)) ||
+           (enemy.id == kNpcEnemyPlayer && is_free_view(eye, f.player_eye, npc_solid_id(npc), f));
+}
+
+bool WorldSimulation::is_free_view(Vec3 from, Vec3 to, i32 ignored, const NpcFrame& f, i32 target) const noexcept {
+    if (f.collision == nullptr) return true;
+    for (int i = 0; i < 4; ++i) {
+        const auto tr = f.collision->trace_hull_ignoring(from, to, 0u, ignored);
+        if (tr.start_solid || tr.all_solid) return false;
+        if (tr.fraction >= 0.999f || (target != 0 && tr.hit_entity_id == target)) return true;
+        if (tr.hit_entity_id > npc_solid_id(0)) return false;
+        ignored = tr.hit_entity_id;
+        from = tr.end_pos;
+    }
+    return false;
+}
+
+// Who hears something turns around and looks.
+void WorldSimulation::listen(NpcEntity& npc) {
+    if (npc.enemy_id >= 0 || npc.move_speed <= 0.0f || npc.airborne || !npc.active_sequence_name.empty() || npc.ai_flags != 0) return;
+    for (const auto& noise : noises_) {
+        const Vec3 d = math::sub(noise.pos, npc_middle(npc));
+        const f32 distance = math::length(d);
+        if (distance > noise.radius || distance < 48.0f) continue; // His own steps and shots
+        npc.yaw_radians = std::atan2(d.y, d.x);
+    }
+}
+
+bool WorldSimulation::is_near_player(const NpcEntity& npc, const NpcFrame& f) const noexcept {
+    const f32 distance = math::length(math::sub(npc_middle(npc), f.player));
+    return distance < 768.0f || (distance < 3000.0f && is_free_view(f.player_eye, npc_middle(npc), 0, f, npc_solid_id(npc)));
 }
 
 // Ten times a second: takes the closest enemy that the NPC sees.
@@ -497,13 +537,17 @@ void WorldSimulation::look_for_enemy(NpcEntity& npc, const NpcFrame& f) {
     npc.look_timer = 0.1f + 0.01f * static_cast<f32>(npc.id % 5); // Not all NPCs in the same frame
     npc.sees_enemy = false;
     if ((npc.ai_flags & (kNpcPrisoner | kNpcWaitForScript)) != 0) return;
+    if (npc.faction == NpcFaction::Hostile) listen(npc);
 
     f32 best = npc.aggro_range;
     const auto consider = [&](i32 id) {
         NpcEnemy enemy{};
         if (!find_npc_enemy(id, f, enemy)) return false;
-        const f32 dist = math::length(math::sub(enemy.pos, npc_middle(npc)));
-        if (dist > best || !npc_sees(npc, enemy, f)) return false;
+        const Vec3 d = math::sub(enemy.pos, npc_middle(npc));
+        const f32 dist = math::length(d);
+        const f32 ahead = std::cos(npc.yaw_radians) * d.x + std::sin(npc.yaw_radians) * d.y;
+        const bool in_view = npc.enemy_id == id || npc.view_cone <= -1.0f || ahead >= npc.view_cone * std::hypot(d.x, d.y); // Nobody loses an enemy by turning
+        if (dist > best || !in_view || !npc_sees(npc, enemy, f)) return false;
         best = dist;
         npc.enemy_id = id;
         npc.sees_enemy = true;
@@ -518,9 +562,14 @@ void WorldSimulation::look_for_enemy(NpcEntity& npc, const NpcFrame& f) {
         }
     }
     if ((npc.ai_flags & kNpcWaitTillSeen) != 0) return;
+    std::optional<bool> player_is_near; // Soldiers and aliens wait with their fight until the player can see it
     for (const auto& other : npcs_) {
         const bool fights = other.kind != NpcKind::Tripmine && other.classname != "monster_generic";
-        if (other.faction == npc.faction || !fights || other.script_index >= 0 || (other.ai_flags & kNpcPrisoner) != 0) continue;
+        if (!are_enemies(npc, other) || !fights || other.script_index >= 0 || (other.ai_flags & kNpcPrisoner) != 0) continue;
+        if (other.faction == npc.faction && npc.enemy_id != other.id) {
+            if (!player_is_near) player_is_near = is_near_player(npc, f);
+            if (!*player_is_near) continue;
+        }
         (void)consider(other.id);
     }
 }
@@ -534,9 +583,9 @@ bool WorldSimulation::is_in_water(Vec3 p, const NpcFrame& f) const noexcept {
     return contents == physics::kContentsWater || contents == physics::kContentsSlime || contents == physics::kContentsLava;
 }
 
-void WorldSimulation::hurt_npc_enemy(i32 enemy_id, f32 damage) {
-    if (enemy_id == kNpcEnemyPlayer) damage_events_.push_back({damage, false});
-    else (void)damage_npc(enemy_id, damage);
+void WorldSimulation::hurt_npc_enemy(const NpcEntity& npc, f32 damage) {
+    if (npc.enemy_id == kNpcEnemyPlayer) damage_events_.push_back({damage, false});
+    else (void)damage_npc(npc.enemy_id, damage, npc.id);
 }
 
 void WorldSimulation::play_npc_sound(const NpcEntity& npc, const std::string& sound, f32 volume) {
@@ -578,7 +627,7 @@ void WorldSimulation::step_npc_combat(NpcEntity& npc, const NpcFrame& f) {
         if (npc.attack_cooldown <= 0.0f && npc_sees(npc, enemy, f)) {
             npc.attack_cooldown = 1.15f;
             play_npc_sound(npc, npc.sound_attack.empty() ? "player/pl_pain2.wav" : npc.sound_attack, 0.85f);
-            hurt_npc_enemy(npc.enemy_id, npc.attack_damage);
+            hurt_npc_enemy(npc, npc.attack_damage);
         }
         return;
     }
@@ -608,7 +657,7 @@ void WorldSimulation::step_npc_friend(NpcEntity& npc, const NpcFrame& f) {
             if (npc.attack_cooldown <= 0.0f && npc_sees(npc, enemy, f)) {
                 npc.attack_cooldown = 0.6f;
                 play_npc_sound(npc, npc.sound_attack, 0.85f);
-                hurt_npc_enemy(npc.enemy_id, npc.attack_damage);
+                hurt_npc_enemy(npc, npc.attack_damage);
             }
             return;
         }
@@ -824,7 +873,7 @@ void WorldSimulation::step_leech(NpcEntity& npc, const NpcFrame& f) {
             if (npc.attack_cooldown <= 0.0f) {
                 npc.attack_cooldown = npc.classname == "monster_leech" ? 0.5f : 1.5f;
                 play_npc_sound(npc, npc.sound_attack, 0.8f);
-                hurt_npc_enemy(npc.enemy_id, npc.attack_damage);
+                hurt_npc_enemy(npc, npc.attack_damage);
             }
             return;
         }
@@ -920,7 +969,7 @@ void WorldSimulation::burst_npc_shot(const NpcShot& shot, const NpcFrame& f) {
     for (auto& npc : npcs_) {
         if (!npc.alive || npc.id == shot.owner_id || npc.faction == NpcFaction::Hostile) continue;
         const f32 k = 1.0f - math::length(math::sub(npc_middle(npc), shot.pos)) / shot.splash_radius;
-        if (k > 0.0f) (void)damage_npc(npc.id, shot.damage * k);
+        if (k > 0.0f) (void)damage_npc(npc.id, shot.damage * k, shot.owner_id);
     }
 }
 
@@ -962,7 +1011,7 @@ void WorldSimulation::step_npc_shots(const NpcFrame& f) {
             damage_events_.push_back({shot.damage, false});
             return true;
         }
-        if (hit_npc >= 0) (void)damage_npc(hit_npc, shot.damage);
+        if (hit_npc >= 0) (void)damage_npc(hit_npc, shot.damage, shot.owner_id);
         return stopped;
     });
 }

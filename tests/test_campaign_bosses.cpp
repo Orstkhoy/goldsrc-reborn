@@ -373,7 +373,7 @@ void test_nihilanth_ends_the_game() {
 
 void test_trigger_conditions_from_bsp() {
     // Real BSP30 lumps have all entity keys lowercased by bsp30_parse.cpp ("triggertarget" / "triggercondition").
-    Sim s({entity("monster_zombie", {{"origin", "150 0 0"}, {"triggertarget", "seen"}, {"triggercondition", "1"}}),
+    Sim s({entity("monster_zombie", {{"origin", "150 0 0"}, {"angle", "180"}, {"triggertarget", "seen"}, {"triggercondition", "1"}}),
            entity("monster_zombie", {{"origin", "300 0 0"}, {"triggertarget", "hurt"}, {"triggercondition", "2"}}),
            entity("monster_zombie", {{"origin", "450 0 0"}, {"triggertarget", "half"}, {"triggercondition", "3"}}),
            entity("monster_zombie", {{"origin", "600 0 0"}, {"triggertarget", "died"}, {"triggercondition", "4"}}),

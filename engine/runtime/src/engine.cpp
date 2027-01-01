@@ -545,8 +545,9 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
     }
 
     for (const auto& sv : world_sim_.take_sentence_events()) {
-        (void)enqueue_sentence_or_vox(sv.sentence, sv.position_yup, sv.volume, sv.spatial);
+        (void)enqueue_sentence_or_vox(sv.one_of_group ? pick_sentence(sv.sentence) : sv.sentence, sv.position_yup, sv.volume, sv.spatial);
     }
+    show_fights_of_soldiers();
     for (const auto& message : world_sim_.take_message_events()) console_.print(message);
     if (sentence_wait_timer_ > 0.0f) {
         sentence_wait_timer_ = std::max(0.0f, sentence_wait_timer_ - dt);

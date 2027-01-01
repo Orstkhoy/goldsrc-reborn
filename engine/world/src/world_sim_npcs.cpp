@@ -204,6 +204,8 @@ void WorldSimulation::set_npc_pace(i32 npc_id, f32 walk, f32 run) noexcept {
 void WorldSimulation::step_npcs(const NpcFrame& f) {
     step_noises(f);
     step_walk_nodes(f);
+    soldier_talk_wait_ = std::max(0.0f, soldier_talk_wait_ - f.dt);
+    soldier_grenade_wait_ = std::max(0.0f, soldier_grenade_wait_ - f.dt);
     for (auto& npc : npcs_) npc.held = false;
     for (auto& npc : npcs_) { // First, because the others must know whether they are held
         if (npc.kind == NpcKind::Barnacle && npc.alive && npc.visible) step_barnacle(npc, f);
@@ -243,7 +245,8 @@ void WorldSimulation::step_npcs(const NpcFrame& f) {
             case NpcKind::Turret:
             case NpcKind::Walker: break;
         }
-        if (npc.faction == NpcFaction::Hostile) step_npc_combat(npc, f);
+        if (npc.is_soldier) step_soldier(npc, f);
+        else if (npc.faction == NpcFaction::Hostile) step_npc_combat(npc, f);
         else step_npc_friend(npc, f);
         // NPCs that sit or pose stay where the map puts them, like in `ground_entities`
         const bool stands = !npc.invulnerable && !npc.airborne && npc.move_speed > 0.0f &&
@@ -251,6 +254,7 @@ void WorldSimulation::step_npcs(const NpcFrame& f) {
         if (f.collision != nullptr && !npc.moving && stands) move_npc(npc, 0.0f, 0.0f, f);
     }
     step_npc_shots(f);
+    dangers_.clear();
 }
 
 } // namespace gsr::world

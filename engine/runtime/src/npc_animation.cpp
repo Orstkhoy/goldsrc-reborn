@@ -24,9 +24,11 @@ constexpr i32 kShoot = 28;
 constexpr i32 kShootOther = 29;
 constexpr i32 kHit = 30;
 constexpr i32 kHitOther = 31;
+constexpr i32 kReload = 32;
 constexpr i32 kDieSimple = 36;
 constexpr i32 kDieBackward = 37;
 constexpr i32 kDieForward = 38;
+constexpr i32 kReady = 47; // Stands with an enemy around
 
 using formats::Mdl10Model;
 using formats::MdlSequence;
@@ -122,12 +124,27 @@ using formats::MdlSequence;
     return folded;
 }
 
-[[nodiscard]] u32 attack_animation(const Mdl10Model& model, const world::NpcEntity& npc, u32 pick) {
-    if (npc.classname == "monster_human_grunt" || npc.classname == "monster_grunt_repel") {
-        // The marked ones crouch. Standing soldiers have animations of their own.
-        const bool shotgun = (std::atoi(key_of(npc, "weapons").c_str()) & 8) != 0;
-        if (const auto stands = with_name(model, shotgun ? "standing_shotgun" : "standing_mp5")) return *stands;
+// What a soldier does, apart from walking and dying
+[[nodiscard]] std::optional<u32> soldier_animation(const Mdl10Model& model, const world::NpcEntity& npc) {
+    using Task = world::SoldierMind::Task;
+    const auto& mind = npc.soldier;
+    const bool shotgun = (std::atoi(key_of(npc, "weapons").c_str()) & 8) != 0;
+    switch (mind.task) {
+        case Task::Shoot:
+            if (mind.crouches) return with_name(model, shotgun ? "crouching_shotgun" : "crouching_mp5");
+            return with_name(model, shotgun ? "standing_shotgun" : "standing_mp5");
+        case Task::Reload: return shotgun ? with_name(model, "reload_shotgun") : with_mark(model, kReload, 0u);
+        case Task::Throw: return with_name(model, "throwgrenade");
+        case Task::Launch: return with_name(model, "launchgrenade");
+        case Task::Kick: return with_name(model, "frontkick");
+        case Task::Signal: return with_name(model, "advance_signal");
+        default: break;
     }
+    if (npc.moving || npc.enemy_id < 0) return std::nullopt;
+    return mind.crouches ? with_name(model, "crouching_wait") : with_mark(model, kReady, 0u);
+}
+
+[[nodiscard]] u32 attack_animation(const Mdl10Model& model, const world::NpcEntity& npc, u32 pick) {
     const bool shoots = npc.attack_range > 150.0f;
     const auto marked = shoots ? with_mark(model, {kShoot, kShootOther, kHit, kHitOther}, pick)
                                : with_mark(model, {kHit, kHitOther, kShoot, kShootOther}, pick);
@@ -158,6 +175,9 @@ using formats::MdlSequence;
     if (npc.classname == "cycler") return 0u;
     if (npc.kind == world::NpcKind::Turret) {
         if (const auto turret = turret_animation(now, model, npc)) return *turret;
+    }
+    if (npc.is_soldier) {
+        if (const auto soldier = soldier_animation(model, npc)) return *soldier;
     }
     if (npc.state == world::NpcState::Attack) return attack_animation(model, npc, varied);
     if (npc.moving || npc.state == world::NpcState::Chase) {

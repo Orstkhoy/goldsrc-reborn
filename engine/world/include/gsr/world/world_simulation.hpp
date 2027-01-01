@@ -185,6 +185,9 @@ public:
     [[nodiscard]] std::vector<std::string> take_message_events();
     // Gunfire and explosions. The tentacle is blind and only hears. Steps of the player are known already.
     void report_noise(Vec3 pos_goldsrc, f32 radius);
+    void report_danger(Vec3 pos_goldsrc, f32 radius); // Something will explode there soon. Call before every `step`
+    [[nodiscard]] std::vector<NpcBulletEvent> take_npc_bullets();
+    [[nodiscard]] std::vector<NpcGrenadeEvent> take_npc_grenades();
 
     [[nodiscard]] u32 interactive_entity_count() const noexcept { return static_cast<u32>(entities_.size()); }
     [[nodiscard]] u32 pickup_count() const noexcept; // Without the ones still in a crate
@@ -244,7 +247,8 @@ public:
     [[nodiscard]] u32 alive_npc_count() const noexcept;
     [[nodiscard]] NpcRaycastHit raycast_npc_hitbox(Vec3 start_goldsrc, Vec3 end_goldsrc) const noexcept;
     [[nodiscard]] i32 raycast_npc(Vec3 start_goldsrc, Vec3 end_goldsrc, f32& out_fraction, Vec3& out_hit_pos) const noexcept;
-    bool damage_npc(i32 npc_id, f32 damage);
+    // `attacker` is kNpcEnemyPlayer, the id of an NPC, or kNobody for steam, fire and the like.
+    bool damage_npc(i32 npc_id, f32 damage, i32 attacker = kNpcEnemyPlayer);
     void notify_npc_script_finished(i32 npc_id);
     void set_npc_pace(i32 npc_id, f32 walk, f32 run) noexcept; // From its model, in units per second
 
@@ -807,7 +811,30 @@ private:
     [[nodiscard]] bool find_npc_enemy(i32 id, const NpcFrame& f, NpcEnemy& out) const noexcept;
     [[nodiscard]] bool npc_sees(const NpcEntity& npc, const NpcEnemy& enemy, const NpcFrame& f) const noexcept;
     [[nodiscard]] bool is_in_water(Vec3 point_goldsrc, const NpcFrame& f) const noexcept;
-    void hurt_npc_enemy(i32 enemy_id, f32 damage);
+    void hurt_npc_enemy(const NpcEntity& npc, f32 damage);
+    void listen(NpcEntity& npc);
+    [[nodiscard]] bool is_near_player(const NpcEntity& npc, const NpcFrame& f) const noexcept;
+    // Nothing but characters between two points. `ignored` and `target` are ids of solid boxes.
+    [[nodiscard]] bool is_free_view(Vec3 from, Vec3 to, i32 ignored, const NpcFrame& f, i32 target = 0) const noexcept;
+    [[nodiscard]] f32 npc_random() noexcept; // From 0 to 1
+
+    // Soldiers, and what the dead leave behind (world_sim_soldiers.cpp)
+    void step_soldier(NpcEntity& npc, const NpcFrame& f);
+    bool go_on_with_task(NpcEntity& npc, const NpcEnemy& enemy, const NpcFrame& f);
+    void choose_task(NpcEntity& npc, const NpcEnemy& enemy, const NpcFrame& f);
+    void chat(NpcEntity& npc, f32 dt);
+    [[nodiscard]] static bool is_squad_mate(const NpcEntity& npc, const NpcEntity& other) noexcept;
+    void alarm_squad(const NpcEntity& npc);
+    void soldier_says(const NpcEntity& npc, const char* about, f32 chance);
+    bool find_soldier_place(const NpcEntity& npc, Vec3 enemy_eye, bool hidden, const NpcFrame& f, Vec3& out);
+    bool find_way_out(const NpcEntity& npc, Vec3 danger, const NpcFrame& f, Vec3& out);
+    [[nodiscard]] bool friend_in_the_way(const NpcEntity& npc, Vec3 target) const noexcept;
+    void shoot_bullets(const NpcEntity& npc, Vec3 target, int count, f32 spread, f32 damage, const NpcFrame& f);
+    [[nodiscard]] bool aim_grenade(const NpcEntity& npc, Vec3 target, bool launched, const NpcFrame& f, Vec3& velocity) const;
+    void prepare_dropped_weapons();
+    void drop_weapons(NpcEntity& npc);
+    void serialize_dropped_weapons(std::ostream& out) const;
+    void deserialize_dropped_weapon_line(std::istream& in);
     void play_npc_sound(const NpcEntity& npc, const std::string& sound, f32 volume);
     void explode_tripmine(NpcEntity& npc);
     void trigger_npcs(const std::string& name, int trigger_state);
@@ -1004,6 +1031,12 @@ private:
     bool reload_requested_ = false;
     std::vector<std::string> message_events_;
     std::vector<Noise> noises_;
+    std::vector<Noise> dangers_;
+    std::vector<NpcBulletEvent> npc_bullets_;
+    std::vector<NpcGrenadeEvent> npc_grenades_;
+    f32 soldier_talk_wait_ = 0.0f;
+    f32 soldier_grenade_wait_ = 0.0f;
+    u32 npc_rng_ = 1u;
     Vec3 noise_player_pos_{}; // Where the player was in the last frame
     bool has_noise_player_pos_ = false;
     std::vector<PathNode> path_nodes_;

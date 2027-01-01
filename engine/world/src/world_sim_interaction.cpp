@@ -420,7 +420,7 @@ void WorldSimulation::step_trigger_hurt(
             if (!aabb_overlaps(nmin, nmax, emin, emax) || !is_npc_in_zone(ent, npc, collision)) continue;
             hurt_any = true;
             if (tick_dmg > 0.0f) {
-                (void)damage_npc(npc.id, tick_dmg);
+                (void)damage_npc(npc.id, tick_dmg, kNobody);
             } else {
                 npc.health = std::min(npc.max_health, npc.health - tick_dmg);
             }
@@ -599,20 +599,6 @@ void WorldSimulation::emit_pickup_slice(const PickupItem& pk, bool visible) {
     }
     dirty_slices_.push_back(std::move(slice));
 }
-
-namespace {
-
-void move_pickup(WorldSimulation::PickupItem& pk, Vec3 to_goldsrc) {
-    const Vec3 by = physics::BspCollisionWorld::goldsrc_to_yup(math::sub(to_goldsrc, pk.origin_goldsrc));
-    pk.origin_goldsrc = to_goldsrc;
-    for (auto& v : pk.base_vertices) {
-        v.pos[0] += by.x;
-        v.pos[1] += by.y;
-        v.pos[2] += by.z;
-    }
-}
-
-} // namespace
 
 // The items of all crates lie ready from the start, so this only has to bring one out.
 void WorldSimulation::drop_crate_item(const BrushEntity& crate) {
