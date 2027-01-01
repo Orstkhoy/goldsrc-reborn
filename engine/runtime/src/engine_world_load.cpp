@@ -723,6 +723,8 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         }
         if (npc_mit != mdl_cache.end()) {
             inst.model = npc_mit->second;
+            const NpcPace pace = npc_pace_of(*inst.model);
+            next_world_sim.set_npc_pace(npc.id, pace.walk, pace.run);
             org_yup.y += npc.model_offset_z;
             const u32 tex_base = get_mdl_tex_base(mdl_key, *inst.model);
             const f32 cy = std::cos(inst.yaw_radians);
@@ -998,6 +1000,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     collision_.set_water_volumes(world_sim_.water_volumes());
     collision_.set_ladder_volumes(world_sim_.ladder_volumes());
     collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
+    world_sim_.seat_scientists(collision_);
 
     // Apply seamless Half-Life landmark & tram transition if triggered via trigger_changelevel
     bool landmark_applied = false;

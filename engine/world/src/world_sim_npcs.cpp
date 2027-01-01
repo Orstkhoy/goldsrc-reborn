@@ -174,6 +174,7 @@ bool WorldSimulation::step_npc_script(NpcEntity& npc, const NpcFrame& f) {
     const Vec3 before = npc.origin_goldsrc;
     npc.yaw_radians = std::atan2(dy, dx);
     npc.state = NpcState::Chase;
+    npc.running = npc.script_move_speed > (npc.run_pace > 0.0f ? 0.5f * (npc.walk_pace + npc.run_pace) : 149.0f);
     npc.active_sequence_name.clear();
     npc.moving = true;
     const f32 step = std::min(npc.script_move_speed * f.dt, dist) / std::max(dist, 0.001f);
@@ -189,6 +190,14 @@ bool WorldSimulation::step_npc_script(NpcEntity& npc, const NpcFrame& f) {
         npc.script_stuck_timer = 0.0f;
     }
     return true;
+}
+
+void WorldSimulation::set_npc_pace(i32 npc_id, f32 walk, f32 run) noexcept {
+    for (auto& npc : npcs_) {
+        if (npc.id != npc_id) continue;
+        npc.walk_pace = walk;
+        npc.run_pace = run;
+    }
 }
 
 // Every NPC takes its turn.

@@ -115,6 +115,10 @@ inline std::string strip_leading_bang(std::string s) {
 // The solid box of a character, and its id in the list of solid boxes.
 constexpr i32 npc_solid_id(i32 npc_id) noexcept { return -10000 - npc_id; }
 inline i32 npc_solid_id(const NpcEntity& npc) noexcept { return npc_solid_id(npc.id); }
+inline f32 npc_speed(const NpcEntity& npc, bool runs) noexcept { // As fast as the feet of its model go
+    const f32 pace = runs && npc.run_pace > 0.0f ? npc.run_pace : npc.walk_pace;
+    return pace > 0.0f ? pace : npc.move_speed;
+}
 inline f32 npc_solid_radius(const NpcEntity& npc) noexcept { return std::max(12.0f, npc.radius); }
 inline f32 npc_solid_height(const NpcEntity& npc) noexcept { return std::max(24.0f, npc.height); }
 

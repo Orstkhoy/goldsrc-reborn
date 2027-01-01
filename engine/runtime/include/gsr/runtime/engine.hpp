@@ -16,6 +16,7 @@
 #include "gsr/net/invite_code.hpp"
 #include "gsr/net/server_list_store.hpp"
 #include "gsr/runtime/engine_ffi.h"
+#include "gsr/runtime/npc_animation.hpp"
 #include "gsr/ui/multiplayer_dialogs.hpp"
 #include "gsr/ui/vgui_options_menus.hpp"
 #include "gsr/net/server.hpp"
@@ -503,6 +504,8 @@ private:
         f32 yaw_radians = 0.0f;
         u32 vertex_offset = 0;
         i32 npc_id = -1;
+        NpcAnimation animation;
+        f32 npc_clock = -1.0f; // Its `anim_time` when it was drawn last
         bool hidden = false; // Its vertices are already collapsed on the GPU
         i32 changing_body = -1; // -1: its parts never change, and only those of its body are in `batches`
         std::vector<u32> hidden_part_vertices;

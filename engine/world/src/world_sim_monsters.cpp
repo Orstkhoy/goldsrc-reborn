@@ -121,7 +121,7 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
         npc.sound_pain = "scientist/sci_pain1.wav";
         npc.sound_die = "scientist/sci_die1.wav";
     } else if (cls == "monster_headcrab" || cls == "monster_babycrab") {
-        npc.model_path = "models/headcrab.mdl";
+        npc.model_path = cls == "monster_babycrab" ? "models/baby_headcrab.mdl" : "models/headcrab.mdl";
         npc.faction = NpcFaction::Hostile;
         npc.max_health = 20.0f; npc.move_speed = 120.0f;
         npc.attack_range = 56.0f; npc.attack_damage = 10.0f;
@@ -193,7 +193,7 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
         npc.sound_pain = "player/pl_pain2.wav";
         npc.sound_die = "player/pl_pain2.wav";
     } else if (cls == "monster_turret" || cls == "monster_miniturret" || cls == "monster_sentry") {
-        npc.model_path = (cls == "monster_sentry") ? "models/sentry.mdl" : "models/turret.mdl";
+        npc.model_path = cls == "monster_sentry" ? "models/sentry.mdl" : cls == "monster_miniturret" ? "models/miniturret.mdl" : "models/turret.mdl";
         npc.faction = NpcFaction::Hostile;
         npc.max_health = 50.0f; npc.move_speed = 0.0f;
         npc.attack_range = 512.0f; npc.attack_damage = 6.0f;
@@ -586,7 +586,8 @@ void WorldSimulation::step_npc_combat(NpcEntity& npc, const NpcFrame& f) {
     if (npc.move_speed > 0.0f && dist_xy > stop + 2.0f) {
         npc.state = NpcState::Chase;
         npc.moving = true;
-        walk_npc(npc, feet_below(npc.enemy_last_seen), std::min(npc.move_speed * f.dt, dist_xy - stop), f);
+        npc.running = true;
+        walk_npc(npc, feet_below(npc.enemy_last_seen), std::min(npc_speed(npc, true) * f.dt, dist_xy - stop), f);
     } else if (!npc.sees_enemy) {
         npc.enemy_id = -1; // Nobody is where the enemy was
     }
@@ -635,7 +636,8 @@ void WorldSimulation::step_npc_friend(NpcEntity& npc, const NpcFrame& f) {
         if (npc.move_speed > 0.0f && dist_xy > 72.0f && dist_xy < 640.0f) {
             npc.state = NpcState::Chase;
             npc.moving = true;
-            walk_npc(npc, feet_below(f.player), std::min(npc.move_speed * f.dt, dist_xy - 64.0f), f);
+            npc.running = dist_xy > (npc.running ? 190.0f : 270.0f); // Walks the last part, and does not fall behind
+            walk_npc(npc, feet_below(f.player), std::min(npc_speed(npc, npc.running) * f.dt, dist_xy - 64.0f), f);
         }
     } else if (npc.active_sequence_name.empty() && npc.classname != "monster_sitting_scientist" && dist <= 256.0f && dist_xy > 4.0f) {
         npc.yaw_radians = std::atan2(dy, dx);

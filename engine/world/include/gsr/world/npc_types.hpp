@@ -55,6 +55,9 @@ struct NpcEntity {
     f32 health = 40.0f;
     f32 max_health = 40.0f;
     f32 move_speed = 90.0f;
+    f32 walk_pace = 0.0f;          // How fast the feet of its model go. Without a model, `move_speed` counts
+    f32 run_pace = 0.0f;
+    bool running = false;
     f32 attack_range = 64.0f;
     f32 attack_damage = 10.0f;
     f32 aggro_range = 640.0f;
