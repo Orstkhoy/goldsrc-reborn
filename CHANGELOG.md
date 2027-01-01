@@ -5,6 +5,56 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
+## v0.11.5.2: Playing Together Hotfix
+You can see what the other players do, jump pads throw you into the air on a server, and Counter-Strike can start a server from its menu.
+
+**In short:** this update fixes what came up while playing together. If you play with friends, all of you should update, because an older version does not show the new effects.
+
+### You see what the others do (`#197`, issue `#194`)
+- **Where they look:** other players stood turned in a wrong direction. Now they face where they look and shoot, and so do their hit boxes on the server.
+- **What they shoot:** the beams of the Tau and Gluon guns, bullets, sparks, bullet holes and the light of their guns are there. Before, there was only the sound.
+- **Rockets** fly the same way for everybody and follow the laser on the server too. Before, a rocket on the server was almost four times slower than the one the shooter saw, and flew through other players without exploding.
+- **Blood:** a player who is hit bleeds.
+- **No more bots inside each other:** the host drew each of their own bots twice.
+
+### Jump pads, teleports and the long jump (`#195`)
+- **On a server, all of them did nothing,** and neither did air vents, belts and zones with another gravity. The server did not know about them and pulled every player back to the floor. That also hit the host.
+- **Alone, a push depended on your frame rate** and was several times too strong or too weak. Now it is the same for everybody.
+- **A saved game keeps the long jump module** and the low gravity of Xen. Saves from Xen that lost the module get it back.
+- **You start looking in the right direction.** On 93 of 116 maps, the view at the start was mirrored. The same was true after a teleport.
+
+### Menu and console (`#196`)
+- **Counter-Strike can start a server:** "New Game" opens Create Server. Before, it started the first map of the list. The menu also goes away when the server runs.
+- If a server cannot start, for example because its port is taken, the menu says so.
+- **The console opens with the key left of 1,** so with ^ on a German keyboard and ~ on an American one. You can choose another key in Options > Controls. That list now accepts all keys on Windows.
+- **No cheats on the servers of others:** `god`, `noclip`, `impulse 101`, the commands for bots and the settings of the server only work for the host.
+
+### Known limits
+- Guests do not see the shots of bots yet, and cannot break crates or glass on a server.
+- A host cannot allow cheats for guests.
+- **There is no public server list yet.** To play with friends, use a room code, "Add Server" or your local network. Original Half-Life and Counter-Strike servers cannot be joined.
+- macOS is paused until `v1.0.0` and keeps its old menu and console key.
+
+### For developers
+- `WorldSimulation::zone_effects` is the one rule for pushes, gravity and friction. The player, the server, the correction of a guest and the bots all ask it.
+- `Console::set_statement_guard` checks a line before it runs, and `Engine::why_not_as_guest` holds the rules for guests.
+- `tests/two_players.hpp` runs a host and a guest as two real engines in one test.
+- Android `versionCode = 69`.
+
+### How it was tested
+- All engine and QA tests pass on Windows. Each fix was taken out once, and a test noticed it every time.
+- Two game windows side by side (DirectX 12) on `crossfire` and `bounce`: the direction of the other player, the Tau Cannon, rockets and blood, compared with `v0.11.5.1`.
+- In the window: the console with the codes of a German keyboard, another console key from the options, and a Counter-Strike server with bots, started from the menu.
+- The jump pads of `bounce` and `xen_dm`, the long jump of `crossfire` and the big fan of Blast Pit (`c1a4e`), with two engines.
+- **Not checked:** two PCs over the real internet, and Linux in the window.
+
+### Updating from `v0.11.5.1`
+- Your saves and settings keep working. On Windows and Linux, unpack the new version into its own folder and start it from there.
+
+**All changes:** [`v0.11.5.1...v0.11.5.2`](https://github.com/Orstkhoy/goldsrc-reborn/compare/v0.11.5.1...v0.11.5.2)
+
+---
+
 ## v0.11.5.1: Menu & Server List Hotfix
 The buttons that were missing in the main menu are back, and the server list says what is going on.
 
