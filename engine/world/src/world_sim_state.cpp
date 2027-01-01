@@ -498,7 +498,7 @@ i32 WorldSimulation::raycast_npc(
     return -1;
 }
 
-bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
+bool WorldSimulation::damage_npc(i32 npc_id, f32 damage, i32 attacker) {
     if (damage <= 0.0f) return false;
     for (auto& npc : npcs_) {
         if (npc.id != npc_id || !npc.alive || !npc.visible || npc.invulnerable) continue;
@@ -508,11 +508,16 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
             else damage *= 0.1f; // Folded into its armor
         }
         const bool looks = npc.faction == NpcFaction::Hostile && npc.kind != NpcKind::Tentacle && (npc.ai_flags & kNpcPrisoner) == 0;
-        if (looks && npc.enemy_id < 0 && has_last_player_origin_) {
-            npc.enemy_id = kNpcEnemyPlayer; // Hurt out of nowhere: goes and looks where the player is
-            npc.enemy_last_seen = last_player_origin_goldsrc_;
-            npc.enemy_memory = 6.0f;
+        if (looks && npc.enemy_id < 0) { // Hurt out of nowhere: goes and looks where the attacker is
+            const auto other = std::find_if(npcs_.begin(), npcs_.end(), [&](const NpcEntity& n) { return n.id == attacker; });
+            const bool by_player = attacker == kNpcEnemyPlayer && has_last_player_origin_;
+            if (by_player || (other != npcs_.end() && are_enemies(npc, *other))) {
+                npc.enemy_id = attacker;
+                npc.enemy_last_seen = by_player ? last_player_origin_goldsrc_ : npc_middle(*other);
+                npc.enemy_memory = 6.0f;
+            }
         }
+        npc.soldier.was_hurt = true;
         if (survive_boss_damage(npc, damage)) return true;
         npc.health -= damage;
         fire_npc_condition(npc, 2);
@@ -524,6 +529,7 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
             npc.anim_time = 0.0f;
             release_npc_script(npc);
             if (npc.kind == NpcKind::Tripmine) explode_tripmine(npc);
+            drop_weapons(npc);
             if (is_aircraft(npc)) shoot_down(npc);
             if (const std::string name = to_lower(get_kv_str(npc.spawn_keys, "globalname")); !name.empty()) global_states_[name] = kGlobalDead;
             sound_events_.push_back({
@@ -633,6 +639,7 @@ void WorldSimulation::serialize_state(std::string& out) const {
     }
     serialize_scripts(oss);
     serialize_npc_ai(oss);
+    serialize_dropped_weapons(oss);
     serialize_cameras(oss);
     for (const auto& pf : pending_fires_) {
         if (!pf.target.empty() || !pf.killtarget.empty()) {
@@ -648,6 +655,7 @@ void WorldSimulation::deserialize_state(std::string_view data) {
     pending_fires_.clear();
     npc_shots_.clear();
     noises_.clear();
+    dangers_.clear();
     for (auto& cam : cameras_) cam.active = false;
     for (auto& clip : monster_clips_) clip.killed = false;
     view_camera_ = -1;
@@ -875,6 +883,8 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             }
         } else if (tag == "npcai") {
             deserialize_npc_ai_line(ls);
+        } else if (tag == "dropped") {
+            deserialize_dropped_weapon_line(ls);
         } else if (tag == "clipgone") {
             std::size_t clip = 0;
             if (ls >> clip && clip < monster_clips_.size()) monster_clips_[clip].killed = true;

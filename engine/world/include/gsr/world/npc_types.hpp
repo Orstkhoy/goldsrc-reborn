@@ -40,6 +40,30 @@ enum class NpcKind : u8 {
     Bird
 };
 
+// What a soldier is doing, and what he remembers (world_sim_soldiers.cpp). Not saved: after loading he starts to think anew.
+struct SoldierMind {
+    enum class Task : u8 { None, Shoot, Reload, Throw, Launch, Kick, Signal, Move, Hide, Flee };
+    Task task = Task::None;
+    f32 elapsed = 0.0f;         // Seconds since this task began
+    i32 done = 0;               // How much of it has happened: shots, or steps
+    i32 rounds = 36;            // In his gun
+    i32 bursts = 0;             // Still to come, one after another
+    bool crouches = false;
+    bool alarmed = false;       // Knows that there is an enemy
+    bool was_hurt = false;
+    bool to_enemy = false;      // `place` is where he saw the enemy
+    bool answers = false;       // Somebody has asked him something
+    Vec3 place{};               // Where he runs to
+    Vec3 was_at{};              // Where he was at `moved_at`, to notice when he is stuck
+    f32 moved_at = 0.0f;
+    Vec3 throw_velocity{};
+    f32 pause = 0.0f;           // Seconds until he shoots or moves again
+    f32 stays = 0.0f;           // Seconds that he stays in cover
+    f32 cover_wait = 0.0f;
+    f32 grenade_wait = 0.0f;
+    f32 chat_wait = -1.0f;
+};
+
 struct NpcEntity {
     i32 id = 0;
     std::string classname;
@@ -61,6 +85,9 @@ struct NpcEntity {
     f32 attack_range = 64.0f;
     f32 attack_damage = 10.0f;
     f32 aggro_range = 640.0f;
+    f32 view_cone = -0.7f;         // Cosine of the widest angle at which it notices somebody. -1 = all around
+    bool is_soldier = false;
+    SoldierMind soldier{};
     NpcFaction faction = NpcFaction::Friendly;
     NpcState state = NpcState::Idle;
     f32 attack_cooldown = 0.0f;
@@ -149,6 +176,7 @@ struct WalkNode {
 };
 
 inline constexpr i32 kNpcEnemyPlayer = 0; // NPC ids start at 10000
+inline constexpr i32 kNobody = -1;
 
 // Spawnflags of monsters
 inline constexpr i32 kNpcWaitTillSeen = 1;       // Ignores the player until the player looks at it

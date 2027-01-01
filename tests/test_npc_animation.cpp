@@ -53,14 +53,29 @@ std::string plays(const formats::Mdl10Model& model, const world::NpcEntity& npc)
 // In the order of the original models, where the first name that fits is often the wrong one.
 void test_animation_by_mark() {
     const auto soldier = model_with({{"walk1", 3, 40.0f}, {"run", 4, 300.0f}, {"idle1", 1}, {"crouching_mp5", 28}, {"standing_mp5"},
-                                     {"standing_shotgun"}, {"diesimple", 36}, {"repel_jump", 50}, {"repel_shoot", 5}});
+                                     {"standing_shotgun"}, {"reload_mp5", 32}, {"frontkick", 30}, {"combatidle", 47}, {"crouching_wait"}, {"diesimple", 36}, {"repel_jump", 50}, {"repel_shoot", 5}});
+    using Task = world::SoldierMind::Task;
     auto npc = npc_of("monster_human_grunt", 480.0f);
+    npc.is_soldier = true;
     expect(plays(soldier, npc) == "idle1", "animations: a soldier waits");
+    npc.enemy_id = world::kNpcEnemyPlayer;
+    expect(plays(soldier, npc) == "combatidle", "animations: with an enemy around he holds his gun ready");
+    npc.soldier.crouches = true;
+    expect(plays(soldier, npc) == "crouching_wait", "animations: or ducks");
+    npc.soldier.task = Task::Shoot;
+    expect(plays(soldier, npc) == "crouching_mp5", "animations: he can shoot like that, too");
+    npc.soldier.crouches = false;
+    npc.soldier.task = Task::Reload;
+    expect(plays(soldier, npc) == "reload_mp5", "animations: he reloads");
+    npc.soldier.task = Task::Kick;
+    expect(plays(soldier, npc) == "frontkick", "animations: he kicks");
     npc.state = world::NpcState::Attack;
+    npc.soldier.task = Task::Shoot;
     expect(plays(soldier, npc) == "standing_mp5", "animations: a soldier stands while he shoots, and does not hang on a rope");
     npc.spawn_keys["weapons"] = "8";
     expect(plays(soldier, npc) == "standing_shotgun", "animations: and holds the gun that he has");
     npc.state = world::NpcState::Chase;
+    npc.soldier.task = Task::Move;
     npc.moving = npc.running = true;
     expect(plays(soldier, npc) == "run", "animations: a soldier runs after his enemy");
     npc.running = false;

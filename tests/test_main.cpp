@@ -48,6 +48,7 @@ int main(int argc, char** argv) {
         run_tram_ride_tests();
         run_original_movement_tests();
         run_npc_animation_tests();
+        run_soldier_tests();
         run_campaign_turret_tests();
         run_campaign_character_tests();
         run_campaign_place_tests();

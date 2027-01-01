@@ -246,6 +246,20 @@ inline bool try_map_weaponbox_kv(std::string_view key_lower, int qty, PickupEven
 
 // The NPC that a monster_* entity describes. Empty when the class is unknown or the entity has no origin.
 [[nodiscard]] std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id);
+void set_up_soldier(NpcEntity& npc); // Its gun, head and senses, by the keys of the map
+
+// Everybody fights the other side. Soldiers and aliens also fight each other.
+[[nodiscard]] bool are_enemies(const NpcEntity& a, const NpcEntity& b) noexcept;
+
+inline void move_pickup(WorldSimulation::PickupItem& pk, Vec3 to_goldsrc) {
+    const Vec3 by = physics::BspCollisionWorld::goldsrc_to_yup(math::sub(to_goldsrc, pk.origin_goldsrc));
+    pk.origin_goldsrc = to_goldsrc;
+    for (auto& v : pk.base_vertices) {
+        v.pos[0] += by.x;
+        v.pos[1] += by.y;
+        v.pos[2] += by.z;
+    }
+}
 
 [[nodiscard]] inline Vec3 scaled(Vec3 v, f32 k) noexcept { return {v.x * k, v.y * k, v.z * k}; }
 

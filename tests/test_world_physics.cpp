@@ -735,7 +735,7 @@ void test_v083_tram_yaw_npcs_and_saveload() {
     // 2. NPCs / Monsters: spawn, aggro chase, attack damage, raycast hit & death
     {
         gsr::formats::BspWorldMesh mesh{};
-        mesh.entities.push_back({"monster_headcrab", {{"targetname", "crab1"}, {"origin", "160 0 0"}}});
+        mesh.entities.push_back({"monster_headcrab", {{"targetname", "crab1"}, {"origin", "160 0 0"}, {"angle", "180"}}});
         mesh.entities.push_back({"monster_scientist", {{"targetname", "sci1"}, {"origin", "-120 0 0"}}});
 
         gsr::world::WorldSimulation sim;

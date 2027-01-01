@@ -496,6 +496,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
           (player_.is_crouching() ? mp.crouch_speed_ratio : 1.0f) / std::max(1.0f, std::hypot(cmd.forward, cmd.right));
     world_sim_.set_player_walk({(std::sin(cmd.yaw) * cmd.forward + std::cos(cmd.yaw) * cmd.right) * walk_speed,
                                 (std::cos(cmd.yaw) * cmd.forward - std::sin(cmd.yaw) * cmd.right) * walk_speed, 0.0f});
+    warn_of_grenades();
     world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt, &collision_, player_.is_crouching());
     if (ground_entity_id <= 0 && world_sim_.is_controlling_vehicle()) {
         ground_entity_id = world_sim_.controlled_vehicle_id();
