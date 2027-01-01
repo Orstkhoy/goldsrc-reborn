@@ -48,6 +48,9 @@ int main(int argc, char** argv) {
         run_tram_ride_tests();
         run_original_movement_tests();
         run_npc_animation_tests();
+        run_soldier_tests();
+        run_npc_brain_tests();
+        run_water_and_belt_tests();
         run_campaign_turret_tests();
         run_campaign_character_tests();
         run_campaign_place_tests();
@@ -73,6 +76,7 @@ int main(int argc, char** argv) {
     }
     if (suite == "all" || suite == "ai_bots") {
         run_ai_bots_tests();
+        run_bot_sense_tests();
         run_track4_tests();
         run_gameplay_ai_ui_tests();
     }

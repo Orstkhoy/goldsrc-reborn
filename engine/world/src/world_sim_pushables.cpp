@@ -343,8 +343,8 @@ void WorldSimulation::step_pushables(
                         ? (horiz && cur_min.z >= cmax.z - 8.0f && cur_min.z <= cmax.z + 8.0f)
                         : aabb_overlaps(cur_min, cur_max, cmin, cmax);
                     if (on_belt) {
-                        carry_x += other.move_dir_goldsrc.x * other.speed * dt;
-                        carry_y += other.move_dir_goldsrc.y * other.speed * dt;
+                        carry_x += other.move_dir_goldsrc.x * belt_speed(other) * dt;
+                        carry_y += other.move_dir_goldsrc.y * belt_speed(other) * dt;
                     }
                     continue;
                 }

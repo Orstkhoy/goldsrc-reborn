@@ -28,7 +28,7 @@ physics::ZoneEffects WorldSimulation::zone_effects(const physics::PlayerMove& pl
         } else if (ent.kind == BrushEntityKind::TriggerFriction) {
             out.friction_scale = ent.friction_scale;
         } else {
-            out.push_goldsrc = math::add(out.push_goldsrc, math::scale(ent.move_dir_goldsrc, ent.speed));
+            out.push_goldsrc = math::add(out.push_goldsrc, math::scale(ent.move_dir_goldsrc, is_belt ? belt_speed(ent) : ent.speed));
         }
     }
     return out;

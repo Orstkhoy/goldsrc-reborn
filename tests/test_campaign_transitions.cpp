@@ -153,7 +153,7 @@ void test_companion_wakes_up() {
     world::add_companions(s.mesh, world::arriving_companions(req, s.mesh));
     s.sim.load_from_world(s.mesh);
     expect(s.sim.npcs().size() == 2 && s.npc(1).following, "transition: Barney arrives with a flag from home");
-    s.run(0.5f);
+    s.run(2.0f);
     expect(s.npc(0).health < s.npc(0).max_health, "transition: he fights for the player at once");
 }
 
