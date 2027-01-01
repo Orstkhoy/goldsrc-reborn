@@ -505,10 +505,10 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage, i32 attacker) {
             if (npc.classname == "monster_sentry") npc.active = true;
             else damage *= 0.1f; // Folded into its armor
         }
-        const bool looks = npc.faction == NpcFaction::Hostile && npc.kind != NpcKind::Tentacle && (npc.ai_flags & kNpcPrisoner) == 0;
+        const bool looks = (npc.faction == NpcFaction::Hostile || npc.classname == "monster_barney") && npc.kind != NpcKind::Tentacle && (npc.ai_flags & kNpcPrisoner) == 0;
         if (looks && npc.enemy_id < 0) { // Hurt out of nowhere: goes and looks where the attacker is
             const auto other = std::find_if(npcs_.begin(), npcs_.end(), [&](const NpcEntity& n) { return n.id == attacker; });
-            const bool by_player = attacker == kNpcEnemyPlayer && has_last_player_origin_;
+            const bool by_player = attacker == kNpcEnemyPlayer && has_last_player_origin_ && npc.faction == NpcFaction::Hostile;
             if (by_player || (other != npcs_.end() && are_enemies(npc, *other))) {
                 npc.enemy_id = attacker;
                 npc.enemy_last_seen = by_player ? last_player_origin_goldsrc_ : npc_middle(*other);
@@ -516,6 +516,7 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage, i32 attacker) {
             }
         }
         npc.soldier.was_hurt = true;
+        brain_of(npc).hurt_at = npc_clock_;
         if (survive_boss_damage(npc, damage)) return true;
         npc.health -= damage;
         fire_npc_condition(npc, 2);
@@ -528,6 +529,7 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage, i32 attacker) {
             release_npc_script(npc);
             if (npc.kind == NpcKind::Tripmine) explode_tripmine(npc);
             drop_weapons(npc);
+            squad_loses(npc, attacker);
             if (is_aircraft(npc)) shoot_down(npc);
             if (const std::string name = to_lower(get_kv_str(npc.spawn_keys, "globalname")); !name.empty()) global_states_[name] = kGlobalDead;
             sound_events_.push_back({
@@ -653,6 +655,7 @@ void WorldSimulation::deserialize_state(std::string_view data) {
     pending_fires_.clear();
     npc_shots_.clear();
     noises_.clear();
+    forget_brains();
     dangers_.clear();
     for (auto& cam : cameras_) cam.active = false;
     for (auto& clip : monster_clips_) clip.killed = false;

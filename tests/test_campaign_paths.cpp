@@ -29,11 +29,15 @@ f32 walk(Chamber& c, int frames) {
 void test_monster_gets_around_a_wall() {
     const auto zombie = entity("monster_zombie", {{"origin", "0 -440 0"}, {"angle", "90"}});
     Chamber alone({zombie, kWall}, "0 -240 36");
-    alone.run(500);
+    alone.sim().set_nav_graph(nullptr);
+    alone.run(700);
     expect(alone.sim().npcs().at(0).origin_goldsrc.y < -380.0f && alone.engine.player_health() == 100, "paths: without nodes, a zombie stops at the wall");
 
+    Chamber bots({zombie, kWall}, "0 -240 36");
+    expect(walk(bots, 700) < 5.0f && bots.engine.player_health() < 100, "paths: but it knows the ways of the bots, and walks around the wall");
+
     Chamber c({zombie, kWall, node("90 -440 30"), node("90 -250 30"), node("400 -440 30")}, "0 -240 36");
-    expect(walk(c, 500) < 5.0f, "paths: it walks all the way");
+    expect(walk(c, 700) < 5.0f, "paths: it walks all the way");
     expect(c.engine.player_health() < 100, "paths: with nodes, it walks around the wall and attacks");
 }
 

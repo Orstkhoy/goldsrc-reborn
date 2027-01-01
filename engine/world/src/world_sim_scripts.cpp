@@ -361,6 +361,7 @@ void WorldSimulation::make_monster(
     if (aabb_overlaps(player_min, player_max, body_min, body_max)) return; // Somebody who jumps is above the column
 
     release_npc_script(*body);
+    brain_of(*body) = {}; // Somebody new
     body->dormant = false;
     body->alive = true;
     body->visible = (body->rendermode == 0 || body->renderamt > 0);

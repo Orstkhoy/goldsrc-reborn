@@ -129,7 +129,9 @@ void test_pace() {
         world::WorldSimulation sim;
         sim.load_from_world(mesh);
         sim.set_npc_pace(sim.npcs()[0].id, walk, run);
-        for (int i = 0; i < 100; ++i) sim.step({500.0f, 0.0f, 36.0f}, {500.0f, 64.0f, 0.0f}, {-1.0f, 0.0f, 0.0f}, false, 0.01f);
+        const auto step = [&] { sim.step({500.0f, 0.0f, 36.0f}, {500.0f, 64.0f, 0.0f}, {-1.0f, 0.0f, 0.0f}, false, 0.01f); };
+        for (int i = 0; i < 300 && sim.npcs()[0].enemy_id < 0; ++i) step(); // Until it has noticed the player
+        for (int i = 0; i < 100; ++i) step();
         return sim.npcs()[0].origin_goldsrc.x;
     };
     const f32 own = way_in_a_second(50.0f, 200.0f);

@@ -128,14 +128,14 @@ void test_ai_sequence_interrupts_a_fight() {
     Sim s({entity("monster_zombie", {{"targetname", "sci"}, {"origin", "0 0 0"}, {"angle", "90"}}), bell("done"),
            sequence({{"targetname", "go"}, {"m_fMoveTo", "2"}, {"m_iszPlay", "roar"}, {"target", "done"}}, "aiscripted_sequence")});
     s.player = {0.0f, 40.0f, 36.0f};
-    s.run(0.1f);
+    s.run(3.0f);
     expect(s.hits > 0, "scripts: the zombie attacks a near player");
     s.fire("go");
     s.hits = 0;
     s.run(3.0f);
     expect(at_mark(s.npc()) && s.npc().playing_script && s.hits == 0, "scripts: an aiscripted_sequence takes the zombie out of its fight");
     s.end_animation(s.npc());
-    s.run(3.0f);
+    s.run(5.0f);
     expect(s.heard["done"] == 1 && s.hits > 0, "scripts: the zombie fights again after the sequence");
 }
 
@@ -331,7 +331,7 @@ void test_real_map() {
     expect(std::abs(npcs[0].origin_goldsrc.y + 200.0f) < 1.0f && std::abs(npcs[0].origin_goldsrc.z) < 1.0f, "scripts: it reaches its mark on the floor");
 
     c.sim().fire_target("mk");
-    c.run(100);
+    c.run(250);
     expect(npcs[1].alive && std::abs(npcs[1].origin_goldsrc.z) < 1.0f, "maker: a monster falls to the floor");
     expect(npcs[1].origin_goldsrc.x < 150.0f, "maker: a monster hunts the player through a real map");
 }

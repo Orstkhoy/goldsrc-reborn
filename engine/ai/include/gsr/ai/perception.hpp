@@ -34,6 +34,7 @@ struct HeardSound {
 };
 
 struct PerceptionConfig {
+    f32 half_view_deg = 0.0f;            // 0 = by the difficulty. 180 and more = all around
     f32 vertical_fov_scale = 0.65f;      // Elliptical FOV ratio
     f32 fovea_half_angle_deg = 24.0f;    // Central sharp vision cone
     f32 min_vis_dist = 512.0f;

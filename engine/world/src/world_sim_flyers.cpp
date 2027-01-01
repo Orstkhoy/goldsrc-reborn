@@ -41,7 +41,6 @@ constexpr f32 kRopeSeconds = 8.0f;
 constexpr f32 kBirdSpeed = 150.0f;
 constexpr f32 kFlockRange = 700.0f; // How far a flock goes from where it starts
 
-f32 length_xy(Vec3 v) noexcept { return std::sqrt(v.x * v.x + v.y * v.y); }
 
 // An aircraft hangs below its origin, and the corners are for the origin
 Vec3 model_origin(const NpcEntity& npc) noexcept {

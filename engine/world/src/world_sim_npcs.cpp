@@ -202,6 +202,7 @@ void WorldSimulation::set_npc_pace(i32 npc_id, f32 walk, f32 run) noexcept {
 
 // Every NPC takes its turn.
 void WorldSimulation::step_npcs(const NpcFrame& f) {
+    npc_clock_ += f.dt;
     step_noises(f);
     step_walk_nodes(f);
     soldier_talk_wait_ = std::max(0.0f, soldier_talk_wait_ - f.dt);
@@ -222,6 +223,7 @@ void WorldSimulation::step_npcs(const NpcFrame& f) {
         if (!npc.visible && npc.script_index < 0) continue;
         npc.attack_cooldown = std::max(0.0f, npc.attack_cooldown - f.dt);
         npc.moving = false;
+        npc.strafes = 0;
         if (npc.held) {
             npc.state = NpcState::Idle;
             continue;

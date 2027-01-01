@@ -1206,6 +1206,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     cs_match_.load_from_bsp_entities(loaded_entities_, mesh, mod_manifest_.kind == formats::ModKind::CounterStrike);
     if (has_collision) {
         cs_match_.build_nav_graph(collision_);
+        world_sim_.set_nav_graph(&cs_match_.ai_nav_graph());
     }
     if (mod_manifest_.kind == formats::ModKind::CounterStrike && !is_transition) {
         cs_match_.set_deathmatch_mode(false);

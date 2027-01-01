@@ -427,7 +427,6 @@ using namespace sim_detail;
 
 namespace {
 
-constexpr f32 kPlayerViewCone = 0.5f;       // Cosine of half the field of view
 constexpr f32 kScientistHealth = 25.0f;     // What one injection gives
 constexpr f32 kScientistHealSeconds = 60.0f;
 constexpr i32 kPistolInHolster = 0;         // Parts of barney.mdl
@@ -514,64 +513,9 @@ bool WorldSimulation::is_free_view(Vec3 from, Vec3 to, i32 ignored, const NpcFra
     return false;
 }
 
-// Who hears something turns around and looks.
-void WorldSimulation::listen(NpcEntity& npc) {
-    if (npc.enemy_id >= 0 || npc.move_speed <= 0.0f || npc.airborne || !npc.active_sequence_name.empty() || npc.ai_flags != 0) return;
-    for (const auto& noise : noises_) {
-        const Vec3 d = math::sub(noise.pos, npc_middle(npc));
-        const f32 distance = math::length(d);
-        if (distance > noise.radius || distance < 48.0f) continue; // His own steps and shots
-        npc.yaw_radians = std::atan2(d.y, d.x);
-    }
-}
-
 bool WorldSimulation::is_near_player(const NpcEntity& npc, const NpcFrame& f) const noexcept {
     const f32 distance = math::length(math::sub(npc_middle(npc), f.player));
     return distance < 768.0f || (distance < 3000.0f && is_free_view(f.player_eye, npc_middle(npc), 0, f, npc_solid_id(npc)));
-}
-
-// Ten times a second: takes the closest enemy that the NPC sees.
-void WorldSimulation::look_for_enemy(NpcEntity& npc, const NpcFrame& f) {
-    npc.look_timer -= f.dt;
-    if (npc.look_timer > 0.0f) return;
-    npc.look_timer = 0.1f + 0.01f * static_cast<f32>(npc.id % 5); // Not all NPCs in the same frame
-    npc.sees_enemy = false;
-    if ((npc.ai_flags & (kNpcPrisoner | kNpcWaitForScript)) != 0) return;
-    if (npc.faction == NpcFaction::Hostile) listen(npc);
-
-    f32 best = npc.aggro_range;
-    const auto consider = [&](i32 id) {
-        NpcEnemy enemy{};
-        if (!find_npc_enemy(id, f, enemy)) return false;
-        const Vec3 d = math::sub(enemy.pos, npc_middle(npc));
-        const f32 dist = math::length(d);
-        const f32 ahead = std::cos(npc.yaw_radians) * d.x + std::sin(npc.yaw_radians) * d.y;
-        const bool in_view = npc.enemy_id == id || npc.view_cone <= -1.0f || ahead >= npc.view_cone * std::hypot(d.x, d.y); // Nobody loses an enemy by turning
-        if (dist > best || !in_view || !npc_sees(npc, enemy, f)) return false;
-        best = dist;
-        npc.enemy_id = id;
-        npc.sees_enemy = true;
-        return true;
-    };
-    if (npc.faction == NpcFaction::Hostile && (npc.ai_flags & kNpcWaitUntilProvoked) == 0) {
-        const Vec3 to_npc = math::normalize(math::sub(npc_middle(npc), f.player_eye));
-        const bool player_looks = math::dot(to_npc, f.player_look) >= kPlayerViewCone;
-        if (((npc.ai_flags & kNpcWaitTillSeen) == 0 || player_looks) && consider(kNpcEnemyPlayer)) {
-            npc.ai_flags &= ~kNpcWaitTillSeen;
-            fire_npc_condition(npc, 1);
-        }
-    }
-    if ((npc.ai_flags & kNpcWaitTillSeen) != 0) return;
-    std::optional<bool> player_is_near; // Soldiers and aliens wait with their fight until the player can see it
-    for (const auto& other : npcs_) {
-        const bool fights = other.kind != NpcKind::Tripmine && other.classname != "monster_generic";
-        if (!are_enemies(npc, other) || !fights || other.script_index >= 0 || (other.ai_flags & kNpcPrisoner) != 0) continue;
-        if (other.faction == npc.faction && npc.enemy_id != other.id) {
-            if (!player_is_near) player_is_near = is_near_player(npc, f);
-            if (!*player_is_near) continue;
-        }
-        (void)consider(other.id);
-    }
 }
 
 bool WorldSimulation::is_in_water(Vec3 p, const NpcFrame& f) const noexcept {
@@ -597,51 +541,6 @@ void WorldSimulation::play_npc_sound(const NpcEntity& npc, const std::string& so
 // NPCs on the ground
 // ----------------------------------------------------------------------------------------------------------------
 
-// Monsters that walk or stand, and turrets.
-void WorldSimulation::step_npc_combat(NpcEntity& npc, const NpcFrame& f) {
-    npc.state = NpcState::Idle;
-    if (!npc.active) return;
-    look_for_enemy(npc, f);
-    NpcEnemy enemy{};
-    if (npc.enemy_id >= 0 && !find_npc_enemy(npc.enemy_id, f, enemy)) npc.enemy_id = -1;
-    if (npc.enemy_id < 0) {
-        npc.sees_enemy = false;
-        return;
-    }
-    if (npc.sees_enemy) {
-        npc.enemy_last_seen = enemy.pos;
-        npc.enemy_memory = kEnemyMemorySeconds;
-    } else {
-        npc.enemy_memory -= f.dt;
-        if (npc.enemy_memory <= 0.0f) {
-            npc.enemy_id = -1;
-            return;
-        }
-    }
-
-    const Vec3 d = math::sub(npc.enemy_last_seen, npc_middle(npc));
-    const f32 dist_xy = std::sqrt(d.x * d.x + d.y * d.y);
-    if (dist_xy > 1.0f) npc.yaw_radians = std::atan2(d.y, d.x);
-    if (npc.sees_enemy && math::length(d) <= npc.attack_range) {
-        npc.state = NpcState::Attack;
-        if (npc.attack_cooldown <= 0.0f && npc_sees(npc, enemy, f)) {
-            npc.attack_cooldown = 1.15f;
-            play_npc_sound(npc, npc.sound_attack.empty() ? "player/pl_pain2.wav" : npc.sound_attack, 0.85f);
-            hurt_npc_enemy(npc, npc.attack_damage);
-        }
-        return;
-    }
-    const f32 stop = npc.sees_enemy ? npc.radius + enemy.radius + 4.0f : 8.0f;
-    if (npc.move_speed > 0.0f && dist_xy > stop + 2.0f) {
-        npc.state = NpcState::Chase;
-        npc.moving = true;
-        npc.running = true;
-        walk_npc(npc, feet_below(npc.enemy_last_seen), std::min(npc_speed(npc, true) * f.dt, dist_xy - stop), f);
-    } else if (!npc.sees_enemy) {
-        npc.enemy_id = -1; // Nobody is where the enemy was
-    }
-}
-
 void WorldSimulation::step_npc_friend(NpcEntity& npc, const NpcFrame& f) {
     npc.state = NpcState::Idle;
     if (npc.classname == "monster_barney") {
@@ -649,15 +548,17 @@ void WorldSimulation::step_npc_friend(NpcEntity& npc, const NpcFrame& f) {
         npc.enemy_memory = std::max(0.0f, npc.enemy_memory - f.dt);
         if (npc.enemy_memory <= 0.0f) npc.body = kPistolInHolster;
         NpcEnemy enemy{};
+        const bool knows_enemy = npc.enemy_id >= 0 && npc.enemy_memory > 0.0f && find_npc_enemy(npc.enemy_id, f, enemy);
+        if (!knows_enemy && !npc.sees_enemy) npc.enemy_id = -1;
         if (npc.sees_enemy && find_npc_enemy(npc.enemy_id, f, enemy)) {
             npc.state = NpcState::Attack;
             npc.body = kPistolInHand;
             npc.enemy_memory = kPistolOutSeconds;
-            npc.yaw_radians = std::atan2(enemy.pos.y - npc.origin_goldsrc.y, enemy.pos.x - npc.origin_goldsrc.x);
-            if (npc.attack_cooldown <= 0.0f && npc_sees(npc, enemy, f)) {
+            aim_npc(npc, enemy.pos, f);
+            if (npc.attack_cooldown <= 0.0f && is_aimed_at(npc, enemy.pos, enemy.radius + 8.0f) && npc_sees(npc, enemy, f) && !friend_in_the_way(npc, enemy.pos)) {
                 npc.attack_cooldown = 0.6f;
                 play_npc_sound(npc, npc.sound_attack, 0.85f);
-                hurt_npc_enemy(npc, npc.attack_damage);
+                shoot_bullets(npc, aim_point(npc, math::length(math::sub(enemy.pos, npc_eye(npc)))), 1, 0.02f, npc.attack_damage, f);
             }
             return;
         }
@@ -941,7 +842,12 @@ void WorldSimulation::step_controller(NpcEntity& npc, const NpcFrame& f) {
     npc.attack_cooldown = homing ? 2.0f : 0.4f;
     NpcShot shot{};
     shot.pos = {npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.75f};
-    shot.velocity = scaled(math::normalize(math::sub(enemy.pos, shot.pos)), homing ? 260.0f : 650.0f);
+    ai::LeadAimRequest where{}; // Where the enemy will be when the ball gets there
+    where.shooter_eye_g = shot.pos;
+    where.target_pos_g = enemy.pos;
+    where.target_vel_g = enemy.id == kNpcEnemyPlayer ? player_velocity_ : Vec3{};
+    where.projectile_speed = homing ? 260.0f : 650.0f;
+    shot.velocity = scaled(math::normalize(math::sub(ai::HumanMotor::compute_lead_aim(where).aim_point_g, shot.pos)), where.projectile_speed);
     shot.damage = homing ? npc.attack_damage * 4.0f : npc.attack_damage;
     shot.seconds_left = homing ? 6.0f : 3.0f;
     shot.owner_id = npc.id;

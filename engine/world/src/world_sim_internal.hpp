@@ -248,6 +248,8 @@ constexpr i32 kFirstWaterId = 9000; // Below the ids of NPCs, and above those of
 
 // The NPC that a monster_* entity describes. Empty when the class is unknown or the entity has no origin.
 [[nodiscard]] std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id);
+[[nodiscard]] Vec3 npc_eye(const NpcEntity& npc) noexcept;
+[[nodiscard]] inline f32 length_xy(Vec3 v) noexcept { return std::sqrt(v.x * v.x + v.y * v.y); }
 void set_up_soldier(NpcEntity& npc); // Its gun, head and senses, by the keys of the map
 
 // Everybody fights the other side. Soldiers and aliens also fight each other.
@@ -284,6 +286,7 @@ inline constexpr const char* kKeyFollows = "gsr_follows";
 inline constexpr const char* kKeyAtNode = "gsr_at_node"; // A Gonarch that arrives at its next node, not where it stood
 
 inline constexpr int kGlobalDead = 2; // In `global_states_`, like the state of an env_global
+inline constexpr f32 kSoldierMemorySeconds = 12.0f;
 inline constexpr f32 kEnemyMemorySeconds = 6.0f; // How long an NPC looks for an enemy that it does not see any more
 inline constexpr std::size_t kMaxNpcShots = 64;
 inline constexpr f32 kTentacleHeight = 640.0f; // While it stands. In its pit almost nothing is left to hit

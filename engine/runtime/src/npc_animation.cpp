@@ -25,6 +25,8 @@ constexpr i32 kShootOther = 29;
 constexpr i32 kHit = 30;
 constexpr i32 kHitOther = 31;
 constexpr i32 kReload = 32;
+constexpr i32 kStrafeLeft = 11;
+constexpr i32 kStrafeRight = 12;
 constexpr i32 kDieSimple = 36;
 constexpr i32 kDieBackward = 37;
 constexpr i32 kDieForward = 38;
@@ -131,6 +133,7 @@ using formats::MdlSequence;
     const bool shotgun = (std::atoi(key_of(npc, "weapons").c_str()) & 8) != 0;
     switch (mind.task) {
         case Task::Shoot:
+            if (npc.strafes != 0) return with_mark(model, npc.strafes < 0 ? kStrafeLeft : kStrafeRight, 0u);
             if (mind.crouches) return with_name(model, shotgun ? "crouching_shotgun" : "crouching_mp5");
             return with_name(model, shotgun ? "standing_shotgun" : "standing_mp5");
         case Task::Reload: return shotgun ? with_name(model, "reload_shotgun") : with_mark(model, kReload, 0u);
@@ -140,6 +143,7 @@ using formats::MdlSequence;
         case Task::Signal: return with_name(model, "advance_signal");
         default: break;
     }
+    if (npc.strafes != 0) return with_mark(model, npc.strafes < 0 ? kStrafeLeft : kStrafeRight, 0u);
     if (npc.moving || npc.enemy_id < 0) return std::nullopt;
     return mind.crouches ? with_name(model, "crouching_wait") : with_mark(model, kReady, 0u);
 }
