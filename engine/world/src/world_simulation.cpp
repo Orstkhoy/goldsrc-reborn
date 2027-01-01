@@ -323,6 +323,7 @@ void WorldSimulation::step(
 
     step_movers(dt);
     sync_parented_children();
+    move_water();
 
     // Advance func_pushable crates AFTER movers update so crates ride moving platforms, trains, and conveyors in lockstep (F20).
     step_pushables(

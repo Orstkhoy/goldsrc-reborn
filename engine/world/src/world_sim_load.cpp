@@ -78,6 +78,7 @@ void WorldSimulation::clear() {
     sprite_toggle_events_.clear();
     sound_events_.clear();
     sentence_events_.clear();
+    snark_events_.clear();
     teleport_events_.clear();
     story_entities_.clear();
     story_events_.clear();

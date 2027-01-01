@@ -7,6 +7,7 @@
 #include "gsr/core/math.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -40,16 +41,16 @@ constexpr SceneryKind kScenery[] = {
 
 } // namespace
 
-void WorldSimulation::load_scenery(const formats::BspEntityData& ent, bool monsters_allowed) {
+std::optional<NpcEntity> sim_detail::make_scenery(const formats::BspEntityData& ent, i32 id) {
     const std::string cls = to_lower(ent.classname);
     const auto kind = std::find_if(std::begin(kScenery), std::end(kScenery), [&](const SceneryKind& k) { return cls == k.classname; });
-    if (kind == std::end(kScenery) || (!monsters_allowed && cls.starts_with("monster_"))) return;
+    if (kind == std::end(kScenery)) return std::nullopt;
     NpcEntity npc{};
-    if (!parse_vec3(get_kv_str(ent.kv, "origin"), npc.origin_goldsrc)) return;
+    if (!parse_vec3(get_kv_str(ent.kv, "origin"), npc.origin_goldsrc)) return std::nullopt;
     npc.model_path = get_kv_str(ent.kv, "model");
     if (!to_lower(npc.model_path).ends_with(".mdl")) npc.model_path = kind->model;
-    if (npc.model_path.empty()) return;
-    npc.id = 10000 + static_cast<i32>(npcs_.size());
+    if (npc.model_path.empty()) return std::nullopt;
+    npc.id = id;
     npc.classname = cls;
     npc.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
     npc.spawn_origin_goldsrc = npc.origin_goldsrc;
@@ -63,7 +64,12 @@ void WorldSimulation::load_scenery(const formats::BspEntityData& ent, bool monst
     npc.move_speed = 0.0f;
     npc.invulnerable = kind->health <= 0.0f;
     npc.health = npc.max_health = npc.invulnerable ? 1.0f : kind->health;
-    npcs_.push_back(std::move(npc));
+    return npc;
+}
+
+void WorldSimulation::load_scenery(const formats::BspEntityData& ent, bool monsters_allowed) {
+    if (!monsters_allowed && to_lower(ent.classname).starts_with("monster_")) return;
+    if (auto npc = make_scenery(ent, 10000 + static_cast<i32>(npcs_.size())); npc) npcs_.push_back(std::move(*npc));
 }
 
 } // namespace gsr::world

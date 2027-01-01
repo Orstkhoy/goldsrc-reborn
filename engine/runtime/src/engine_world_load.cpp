@@ -1023,6 +1023,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             world_info_.spawn_yaw_radians = tr.yaw_rad;
             trigger_screen_flash(0.0f, 0.0f, 0.0f, 0.30f);
         }
+        collision_.set_water_volumes(world_sim_.water_volumes());
         // Always refresh solids and dirty brush slices after transition globals + deferred trigger_auto run.
         collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
         if (device_) {

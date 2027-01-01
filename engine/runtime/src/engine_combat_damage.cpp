@@ -153,6 +153,22 @@ void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damag
     }
 }
 
+// The snarks of a broken nest. They live and bite like thrown ones, but they want the player.
+void Engine::release_wild_snarks() {
+    for (const auto& snark : world_sim_.take_snark_events()) {
+        ActiveProjectile pr{};
+        pr.kind = world::ProjectileKind::Snark;
+        pr.pos_g = {snark.pos_goldsrc.x, snark.pos_goldsrc.y, snark.pos_goldsrc.z + 4.0f};
+        pr.vel_g = {std::cos(snark.yaw_radians) * 60.0f, std::sin(snark.yaw_radians) * 60.0f, 160.0f};
+        pr.fuse = 15.0f;
+        pr.damage = 10.0f;
+        pr.splash_radius = 110.0f;
+        pr.aux_timer = 0.3f;
+        pr.wild = true;
+        projectiles_.push_back(pr);
+    }
+}
+
 void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
     rpg_laser_dot_visible_ = false;
     Vec3 laser_target_g{};
@@ -297,7 +313,7 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
                     target_id = bot.id;
                 }
             }
-            if (!found_target && !player_dead_ && pr.age > 1.25f) {
+            if (!player_dead_ && (pr.wild || (!found_target && pr.age > 1.25f))) {
                 const Vec3 po = player_.origin_goldsrc();
                 const f32 d2 = math::length_sq(math::sub(po, pr.pos_g));
                 if (d2 < best_d2 && has_clear_los(pr.pos_g, po)) {

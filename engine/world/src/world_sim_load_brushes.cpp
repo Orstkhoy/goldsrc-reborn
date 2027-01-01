@@ -74,11 +74,12 @@ void WorldSimulation::load_brush_entity_from_world(
         if (skin == physics::kContentsSlime) contents = physics::kContentsSlime;
         else if (skin == physics::kContentsLava) contents = physics::kContentsLava;
         water_volumes_.push_back({world_mins, world_maxs, contents});
-        return;
+        if (get_kv_str(ent.kv, "targetname").empty()) return; // Nothing can move it
     }
 
     BrushEntity be{};
-    be.id = next_id++;
+    // Water has its own numbers, so that saved games of older versions still fit
+    be.id = (cls == "func_water") ? kFirstWaterId + static_cast<i32>(water_volumes_.size()) : next_id++;
     be.submodel_index = model_idx;
     be.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
     be.target = to_lower(get_kv_str(ent.kv, "target"));
@@ -105,7 +106,9 @@ void WorldSimulation::load_brush_entity_from_world(
         std::max(1.0f, world_maxs.z - world_mins.z)
     };
 
-    if (cls == "func_door") {
+    if (cls == "func_water") {
+        load_moving_water(std::move(be), ent);
+    } else if (cls == "func_door") {
         be.kind = BrushEntityKind::Door;
         Vec3 ang_vec{};
         const std::string angles_str = get_kv_str(ent.kv, "angles");
