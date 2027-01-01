@@ -62,6 +62,8 @@ struct SoldierMind {
     f32 cover_wait = 0.0f;
     f32 grenade_wait = 0.0f;
     f32 chat_wait = -1.0f;
+    f32 flank_wait = 0.0f;
+    f32 aims = 0.0f;            // Seconds that he has tried to get the enemy in front of his gun
 };
 
 struct NpcEntity {
@@ -103,6 +105,7 @@ struct NpcEntity {
     bool visible = true;
     i32 body = 0;
     bool moving = false;
+    i32 strafes = 0;               // -1 to the left, 1 to the right, while it looks at its enemy
     std::string active_sequence_name;
     f32 sequence_time = 0.0f;
     bool playing_script = false;

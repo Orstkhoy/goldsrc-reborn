@@ -36,7 +36,6 @@ constexpr f32 kGoalMoved = 128.0f;        // Then the old way is worth nothing a
 constexpr i32 kDoorUseOnly = 256;
 constexpr i32 kDoorNoMonsters = 512;
 
-f32 length_xy(Vec3 v) noexcept { return std::sqrt(v.x * v.x + v.y * v.y); }
 
 } // namespace
 
@@ -232,17 +231,20 @@ void WorldSimulation::walk_npc(NpcEntity& npc, Vec3 goal, f32 distance, const Np
     const f32 step = std::min(distance, dist);
     npc.yaw_radians = std::atan2(d.y, d.x);
     move_npc(npc, d.x * step / dist, d.y * step / dist, f);
-    if (walk_nodes_.empty() || f.collision == nullptr) return;
+    if (f.collision == nullptr) return;
 
     const bool stuck = length_xy(math::sub(npc.origin_goldsrc, before)) < step * 0.3f;
     npc.way_stuck = stuck ? npc.way_stuck + f.dt : 0.0f;
     if (npc.way_stuck < kStuckSeconds || npc.way_wait > 0.0f) return;
-    const u32 size = npc_hull(npc) - 1u;
-    walk_links_wanted_[size] = true;
-    if (walk_links_done_[size] < walk_nodes_.size()) return; // In a moment
+    if (!walk_nodes_.empty()) {
+        const u32 size = npc_hull(npc) - 1u;
+        walk_links_wanted_[size] = true;
+        if (walk_links_done_[size] < walk_nodes_.size()) return; // In a moment
+    }
     npc.way_stuck = 0.0f;
     npc.way_wait = kWaySeconds;
-    npc.way = find_way(npc, goal, f);
+    if (!walk_nodes_.empty()) npc.way = find_way(npc, goal, f);
+    if (npc.way.empty()) npc.way = find_way_in_network(npc, goal, f); // The map does not know one, but the bots may
     npc.way_goal = goal;
     npc.way_shortcut = kShortcutSeconds;
 }

@@ -122,7 +122,7 @@ void PerceptionSystem::update_vision(
 ) {
     const f32 now_s = world.time_seconds();
     const DifficultyProfile prof = build_difficulty_profile(personality.difficulty);
-    const f32 half_fov_h = std::max(30.0f, prof.fov_deg * 0.5f);
+    const f32 half_fov_h = std::max(30.0f, cfg.half_view_deg > 0.0f ? cfg.half_view_deg : prof.fov_deg * 0.5f);
     const f32 half_fov_v = half_fov_h * cfg.vertical_fov_scale;
     const auto smokes = world.smoke_volumes();
 
@@ -153,9 +153,10 @@ void PerceptionSystem::update_vision(
         if (ellip > 1.0f) continue;
 
         // 3-point LOS relative to `origin_g`, 36 units above the feet. Somebody who crouches ends there.
-        const f32 head_z = cand.crouched ? -6.0f : 24.0f;
-        const f32 chest_z = cand.crouched ? -17.0f : 6.0f;
-        const f32 pelvis_z = cand.crouched ? -27.0f : -12.0f;
+        const bool any_body = cand.height > 0.0f;
+        const f32 head_z = any_body ? cand.height / 3.0f : (cand.crouched ? -6.0f : 24.0f);
+        const f32 chest_z = any_body ? cand.height / 12.0f : (cand.crouched ? -17.0f : 6.0f);
+        const f32 pelvis_z = any_body ? cand.height / -6.0f : (cand.crouched ? -27.0f : -12.0f);
         const Vec3 pts[3] = {
             {cand.origin_g.x, cand.origin_g.y, cand.origin_g.z + head_z},
             {cand.origin_g.x, cand.origin_g.y, cand.origin_g.z + chest_z},

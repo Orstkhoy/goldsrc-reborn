@@ -140,6 +140,7 @@ void run_jump_pad_tests();
 void run_other_player_tests();
 void run_npc_animation_tests();
 void run_soldier_tests();
+void run_npc_brain_tests();
 void run_water_and_belt_tests();
 void run_guest_rule_tests();
 void run_console_key_tests();

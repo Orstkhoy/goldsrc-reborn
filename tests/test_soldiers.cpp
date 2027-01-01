@@ -92,7 +92,7 @@ void test_squad() {
     s.player = {100.0f, 600.0f, 36.0f};
     std::size_t most = 0;
     std::set<i32> shooters;
-    s.run(0.3f);
+    s.run(1.4f);
     const auto& npcs = s.sim.npcs();
     expect(std::all_of(npcs.begin(), npcs.begin() + 4, [](const auto& n) { return n.enemy_id == world::kNpcEnemyPlayer; }), "soldiers: one sees the enemy, and the whole squad knows");
     for (int i = 0; i < 1000; ++i) {

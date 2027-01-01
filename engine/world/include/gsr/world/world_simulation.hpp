@@ -7,17 +7,25 @@
 #include "gsr/core/types.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/physics/player_move.hpp"
+#include "gsr/world/npc_brain.hpp"
 #include "gsr/world/npc_types.hpp"
 #include "gsr/world/weapons.hpp"
 #include "gsr/world/world_events.hpp"
 
 #include <array>
+#include <deque>
 #include <functional>
 #include <iosfwd>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+namespace gsr::ai {
+class IAIWorldView;
+class NavGraph;
+struct BotTargetView;
+} // namespace gsr::ai
 
 namespace gsr::world {
 
@@ -116,6 +124,8 @@ public:
 
     [[nodiscard]] std::vector<physics::DynamicSolidBox> collect_solid_boxes() const;
     [[nodiscard]] const std::vector<physics::VolumeBox>& water_volumes() const noexcept { return water_volumes_; }
+    void set_nav_graph(const ai::NavGraph* graph) noexcept { nav_graph_ = graph; } // Of the bots. It has to outlive this
+    void set_player_visibility(f32 light, bool flashes) noexcept; // From 0 to 1, and a muzzle flash or the flashlight
     [[nodiscard]] bool take_water_moved() noexcept { return std::exchange(water_moved_, false); }
     [[nodiscard]] const std::vector<physics::VolumeBox>& ladder_volumes() const noexcept { return ladder_volumes_; }
     [[nodiscard]] const std::vector<AmbientEmitter>& ambient_emitters() const noexcept { return ambients_; }
@@ -799,6 +809,7 @@ private:
         Vec3 pos{};
         f32 radius = 0.0f;
         f32 age = 0.0f;
+        bool steps = false; // Of the player. There is only one of these
     };
     void step_npcs(const NpcFrame& f);
     bool step_npc_script(NpcEntity& npc, const NpcFrame& f);
@@ -819,22 +830,43 @@ private:
     [[nodiscard]] bool npc_sees(const NpcEntity& npc, const NpcEnemy& enemy, const NpcFrame& f) const noexcept;
     [[nodiscard]] bool is_in_water(Vec3 point_goldsrc, const NpcFrame& f) const noexcept;
     void hurt_npc_enemy(const NpcEntity& npc, f32 damage);
-    void listen(NpcEntity& npc);
     [[nodiscard]] bool is_near_player(const NpcEntity& npc, const NpcFrame& f) const noexcept;
     // Nothing but characters between two points. `ignored` and `target` are ids of solid boxes.
     [[nodiscard]] bool is_free_view(Vec3 from, Vec3 to, i32 ignored, const NpcFrame& f, i32 target = 0) const noexcept;
     [[nodiscard]] f32 npc_random() noexcept; // From 0 to 1
 
+    // The AI of the deathmatch bots for the characters (world_sim_brains.cpp)
+    [[nodiscard]] NpcBrain& brain_of(const NpcEntity& npc);
+    [[nodiscard]] ai::SquadBlackboard* squad_of(const NpcEntity& npc); // Null for somebody without one
+    void forget_brains();
+    [[nodiscard]] std::vector<ai::BotTargetView> possible_enemies(const NpcEntity& npc, const NpcFrame& f) const;
+    void listen(NpcEntity& npc, NpcBrain& brain, const ai::IAIWorldView& world, f32 seconds);
+    void learn_from_squad(NpcEntity& npc, const NpcFrame& f);
+    void squad_loses(const NpcEntity& npc, i32 attacker);
+    void aim_npc(NpcEntity& npc, Vec3 target, const NpcFrame& f);
+    [[nodiscard]] Vec3 aim_point(const NpcEntity& npc, f32 far_away);
+    [[nodiscard]] bool is_aimed_at(const NpcEntity& npc, Vec3 target, f32 radius);
+    void strafe_npc(NpcEntity& npc, const NpcFrame& f);
+    [[nodiscard]] NpcStance decide_stance(NpcEntity& npc, f32 rounds_left);
+    [[nodiscard]] bool go_to_place(NpcEntity& npc, const NpcFrame& f);
+    void land_strike(NpcEntity& npc, const NpcEnemy& enemy, const NpcFrame& f);
+
+    // Places for a fight, and ways in the path network of the bots (world_sim_places.cpp)
+    [[nodiscard]] bool is_place_taken(const NpcEntity& npc, Vec3 place, Vec3 enemy_eye);
+    [[nodiscard]] bool is_good_place(const NpcEntity& npc, Vec3 place, Vec3 enemy_eye, FightPlace kind, const NpcFrame& f);
+    [[nodiscard]] bool find_fight_place(NpcEntity& npc, Vec3 enemy_eye, FightPlace kind, const NpcFrame& f, Vec3& out);
+    [[nodiscard]] bool find_place_in_network(NpcEntity& npc, Vec3 enemy_eye, FightPlace kind, const NpcFrame& f, Vec3& out);
+    [[nodiscard]] std::vector<Vec3> find_way_in_network(const NpcEntity& npc, Vec3 goal, const NpcFrame& f) const;
+    [[nodiscard]] bool find_way_out(NpcEntity& npc, Vec3 danger, const NpcFrame& f, Vec3& out);
+
     // Soldiers, and what the dead leave behind (world_sim_soldiers.cpp)
     void step_soldier(NpcEntity& npc, const NpcFrame& f);
+    [[nodiscard]] bool claims_fight(const NpcEntity& npc, f32 seconds);
     bool go_on_with_task(NpcEntity& npc, const NpcEnemy& enemy, const NpcFrame& f);
     void choose_task(NpcEntity& npc, const NpcEnemy& enemy, const NpcFrame& f);
     void chat(NpcEntity& npc, f32 dt);
     [[nodiscard]] static bool is_squad_mate(const NpcEntity& npc, const NpcEntity& other) noexcept;
-    void alarm_squad(const NpcEntity& npc);
     void soldier_says(const NpcEntity& npc, const char* about, f32 chance);
-    bool find_soldier_place(const NpcEntity& npc, Vec3 enemy_eye, bool hidden, const NpcFrame& f, Vec3& out);
-    bool find_way_out(const NpcEntity& npc, Vec3 danger, const NpcFrame& f, Vec3& out);
     [[nodiscard]] bool friend_in_the_way(const NpcEntity& npc, Vec3 target) const noexcept;
     void shoot_bullets(const NpcEntity& npc, Vec3 target, int count, f32 spread, f32 damage, const NpcFrame& f);
     [[nodiscard]] bool aim_grenade(const NpcEntity& npc, Vec3 target, bool launched, const NpcFrame& f, Vec3& velocity) const;
@@ -1044,6 +1076,13 @@ private:
     f32 soldier_talk_wait_ = 0.0f;
     f32 soldier_grenade_wait_ = 0.0f;
     u32 npc_rng_ = 1u;
+    std::deque<NpcBrain> brains_; // By NPC id, from 10000. A deque, because references to them have to last
+    std::vector<NpcSquad> squads_;
+    const ai::NavGraph* nav_graph_ = nullptr;
+    f32 npc_clock_ = 0.0f;
+    f32 player_light_ = 0.78f;
+    bool player_flashes_ = false;
+    Vec3 player_velocity_{};
     Vec3 noise_player_pos_{}; // Where the player was in the last frame
     bool has_noise_player_pos_ = false;
     std::vector<PathNode> path_nodes_;

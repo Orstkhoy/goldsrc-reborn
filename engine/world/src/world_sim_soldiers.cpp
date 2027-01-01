@@ -1,4 +1,5 @@
 // The soldiers of the campaign: they shoot in bursts, reload, kick, throw grenades, look for cover, and work together in squads.
+// They see, aim and decide like the deathmatch bots, see world_sim_brains.cpp.
 // Also here: what soldiers and guards leave behind when they die.
 
 #include "gsr/world/cs_spread.hpp"
@@ -43,8 +44,6 @@ constexpr i32 kHeadLeader = 1;
 constexpr i32 kHeadShotgun = 2;
 constexpr i32 kHeadLauncher = 3;
 
-constexpr std::size_t kShootersAtOnce = 2; // Of one squad, at the same enemy
-constexpr f32 kEyeHeight = 60.0f;
 constexpr f32 kBulletDamage = 4.0f;
 constexpr f32 kBulletSpread = 0.0872f;
 constexpr f32 kPelletDamage = 5.0f;
@@ -58,10 +57,7 @@ constexpr f32 kKickDamage = 10.0f;
 constexpr f32 kGrenadeClosest = 256.0f; // Closer than this it would hurt the soldier too
 constexpr f32 kGrenadeFarthest = 1024.0f;
 constexpr f32 kGrenadePause = 6.0f;     // For the whole squad
-constexpr f32 kMemorySeconds = 12.0f;
-constexpr f32 kCoverDistance = 600.0f;
 constexpr f32 kPlaceReached = 20.0f;
-constexpr f32 kPersonalSpace = 48.0f;
 
 // How long the animations of the model take, and when something happens in them
 constexpr f32 kBurstSeconds = 0.6f;
@@ -85,8 +81,6 @@ i32 weapons_of(const NpcEntity& npc) {
 
 bool has(const NpcEntity& npc, i32 weapon) { return (weapons_of(npc) & weapon) != 0; }
 i32 full_magazine(const NpcEntity& npc) { return has(npc, kShotgun) ? 8 : 36; }
-
-Vec3 eye_of(const NpcEntity& npc) noexcept { return {npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + kEyeHeight}; }
 
 f32 distance_xy(Vec3 a, Vec3 b) noexcept { return std::hypot(a.x - b.x, a.y - b.y); }
 
@@ -128,86 +122,15 @@ bool WorldSimulation::is_squad_mate(const NpcEntity& npc, const NpcEntity& other
     return name != npc.spawn_keys.end() && other_name != other.spawn_keys.end() && !name->second.empty() && name->second == other_name->second;
 }
 
-// Everybody in the squad learns where the enemy is.
-void WorldSimulation::alarm_squad(const NpcEntity& npc) {
-    for (auto& mate : npcs_) {
-        if (!is_squad_mate(npc, mate) || mate.enemy_id >= 0 || (mate.ai_flags & (kNpcPrisoner | kNpcWaitForScript)) != 0) continue;
-        mate.enemy_id = npc.enemy_id;
-        mate.enemy_last_seen = npc.enemy_last_seen;
-        mate.enemy_memory = kMemorySeconds;
-    }
-}
-
 // One of the sentences HG_<about>0, HG_<about>1 and so on. Only one soldier talks at a time.
 void WorldSimulation::soldier_says(const NpcEntity& npc, const char* about, f32 chance) {
     if (soldier_talk_wait_ > 0.0f || (flags_of(npc) & kSilent) != 0 || npc_random() > chance) return;
     soldier_talk_wait_ = 1.5f + npc_random();
     SentenceEvent said{};
     said.sentence = std::string("HG_") + about;
-    said.position_yup = physics::BspCollisionWorld::goldsrc_to_yup(eye_of(npc));
+    said.position_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc_eye(npc));
     said.one_of_group = true;
     sentence_events_.push_back(std::move(said));
-}
-
-// ----------------------------------------------------------------------------------------------------------------
-// Places
-// ----------------------------------------------------------------------------------------------------------------
-
-// A place nearby that the enemy cannot see, or one from where the soldier sees the enemy.
-bool WorldSimulation::find_soldier_place(const NpcEntity& npc, Vec3 enemy_eye, bool hidden, const NpcFrame& f, Vec3& out) {
-    if (f.collision == nullptr) return false;
-    const Vec3 from = npc.origin_goldsrc;
-    const auto is_good = [&](Vec3 place) {
-        for (const auto& other : npcs_) {
-            if (&other == &npc || !other.alive || !other.is_soldier) continue;
-            const bool goes = other.soldier.task == Task::Hide || other.soldier.task == Task::Move;
-            if (distance_xy(goes ? other.soldier.place : other.origin_goldsrc, place) < kPersonalSpace) return false;
-        }
-        if (hidden && math::length(math::sub(place, enemy_eye)) < 128.0f) return false;
-        const Vec3 eye{place.x, place.y, place.z + (hidden ? 48.0f : kEyeHeight)};
-        return is_free_view(enemy_eye, eye, npc_solid_id(npc), f) != hidden && can_walk_straight(npc, from, place, f);
-    };
-    const f32 dx = enemy_eye.x - from.x, dy = enemy_eye.y - from.y;
-    const f32 length = std::max(1.0f, std::hypot(dx, dy));
-    const f32 first_side = npc_random() < 0.5f ? 1.0f : -1.0f;
-    for (const f32 steps : {64.0f, 112.0f, 160.0f, 208.0f}) {
-        for (const f32 side : {first_side, -first_side}) {
-            const Vec3 place{from.x - dy / length * steps * side, from.y + dx / length * steps * side, from.z};
-            if (!is_good(place)) continue;
-            out = place;
-            return true;
-        }
-    }
-    std::vector<std::pair<f32, std::size_t>> near;
-    for (std::size_t i = 0; i < walk_nodes_.size(); ++i) {
-        const f32 distance = math::length(math::sub(walk_floor(i, f), from));
-        if (distance > 32.0f && distance <= kCoverDistance) near.emplace_back(distance, i);
-    }
-    std::sort(near.begin(), near.end());
-    if (near.size() > 12) near.resize(12);
-    for (const auto& [distance, i] : near) {
-        if (!is_good(walk_nodes_[i].at)) continue;
-        out = walk_nodes_[i].at;
-        return true;
-    }
-    return false;
-}
-
-// Away from a grenade: as far as possible, and best around a corner.
-bool WorldSimulation::find_way_out(const NpcEntity& npc, Vec3 danger, const NpcFrame& f, Vec3& out) {
-    if (find_soldier_place(npc, {danger.x, danger.y, danger.z + 16.0f}, true, f, out)) return true;
-    f32 best = distance_xy(npc.origin_goldsrc, danger) + 32.0f;
-    bool found = false;
-    for (int i = 0; i < 8; ++i) {
-        const f32 angle = static_cast<f32>(i) * math::kPi / 4.0f;
-        const Vec3 place{npc.origin_goldsrc.x + std::cos(angle) * 240.0f, npc.origin_goldsrc.y + std::sin(angle) * 240.0f, npc.origin_goldsrc.z};
-        const f32 distance = distance_xy(place, danger);
-        if (distance <= best || (f.collision != nullptr && !can_walk_straight(npc, npc.origin_goldsrc, place, f))) continue;
-        best = distance;
-        out = place;
-        found = true;
-    }
-    return found;
 }
 
 // ----------------------------------------------------------------------------------------------------------------
@@ -220,7 +143,7 @@ std::vector<NpcGrenadeEvent> WorldSimulation::take_npc_grenades() { return std::
 
 // Would a shot hit a friend first?
 bool WorldSimulation::friend_in_the_way(const NpcEntity& npc, Vec3 target) const noexcept {
-    const Vec3 eye = eye_of(npc);
+    const Vec3 eye = npc_eye(npc);
     return std::any_of(npcs_.begin(), npcs_.end(), [&](const NpcEntity& other) {
         if (&other == &npc || !other.alive || !other.visible || are_enemies(npc, other)) return false;
         const f32 r = npc_solid_radius(other) + 4.0f;
@@ -232,7 +155,7 @@ bool WorldSimulation::friend_in_the_way(const NpcEntity& npc, Vec3 target) const
 
 // Bullets fly where the gun points, more or less. They hit the first thing in their way.
 void WorldSimulation::shoot_bullets(const NpcEntity& npc, Vec3 target, int count, f32 spread, f32 damage, const NpcFrame& f) {
-    const Vec3 eye = eye_of(npc);
+    const Vec3 eye = npc_eye(npc);
     const Vec3 look = math::normalize(math::sub(target, eye));
     const Vec3 right = math::normalize({look.y, -look.x, 0.0f});
     const Vec3 up = math::cross(right, look);
@@ -253,9 +176,19 @@ void WorldSimulation::shoot_bullets(const NpcEntity& npc, Vec3 target, int count
                 if (tr.hit_entity_id <= npc_solid_id(10000)) hit_npc = npc_solid_id(tr.hit_entity_id);
                 else bullet.hit = is_entity_moving(tr.hit_entity_id) ? NpcBulletEvent::Hit::Mover : NpcBulletEvent::Hit::Wall;
             }
+        } else { // Without a map, nobody is a solid box
+            for (const auto& other : npcs_) {
+                const f32 half = npc_solid_radius(other);
+                const Vec3 feet = other.origin_goldsrc;
+                f32 at = 1.0f;
+                if (other.id == npc.id || !other.alive || !other.visible ||
+                    !segment_intersects_aabb(eye, bullet.to_goldsrc, {feet.x - half, feet.y - half, feet.z}, {feet.x + half, feet.y + half, feet.z + npc_solid_height(other)}, at) || at >= reached) continue;
+                reached = at;
+                hit_npc = other.id;
+            }
         }
         f32 at_player = 1.0f;
-        const bool meets_player = player_health_ > 0.0f && segment_intersects_aabb(eye, bullet.to_goldsrc, f.player_min, f.player_max, at_player);
+        const bool meets_player = player_health_ > 0.0f && npc.faction == NpcFaction::Hostile && segment_intersects_aabb(eye, bullet.to_goldsrc, f.player_min, f.player_max, at_player);
         if (meets_player && at_player < reached) {
             reached = at_player;
             bullet.hit = NpcBulletEvent::Hit::Player;
@@ -275,7 +208,7 @@ void WorldSimulation::shoot_bullets(const NpcEntity& npc, Vec3 target, int count
 
 // How fast a grenade has to leave the hand to come down at the target. False when something is in its way, or a friend stands there.
 bool WorldSimulation::aim_grenade(const NpcEntity& npc, Vec3 target, bool launched, const NpcFrame& f, Vec3& velocity) const {
-    const Vec3 from = eye_of(npc);
+    const Vec3 from = npc_eye(npc);
     const f32 distance = distance_xy(target, from);
     if (distance < kGrenadeClosest || distance > kGrenadeFarthest) return false;
     for (const auto& other : npcs_) {
@@ -302,6 +235,14 @@ bool WorldSimulation::aim_grenade(const NpcEntity& npc, Vec3 target, bool launch
 // Thinking
 // ----------------------------------------------------------------------------------------------------------------
 
+// Two of a squad shoot at the same enemy. The others move, wait or reload until it is their turn.
+bool WorldSimulation::claims_fight(const NpcEntity& npc, f32 seconds) {
+    ai::SquadBlackboard* const board = squad_of(npc);
+    if (board == nullptr) return true;
+    const auto claims = [&](ai::TacticalSlot slot) { return board->reserve_slot(npc.id, npc.enemy_id, slot, npc_clock_, seconds + 0.05f); };
+    return claims(ai::TacticalSlot::Engage1) || claims(ai::TacticalSlot::Engage2);
+}
+
 // Goes on with what he has begun. Returns false when it is over.
 bool WorldSimulation::go_on_with_task(NpcEntity& npc, const NpcEnemy& enemy, const NpcFrame& f) {
     auto& mind = npc.soldier;
@@ -310,24 +251,30 @@ bool WorldSimulation::go_on_with_task(NpcEntity& npc, const NpcEnemy& enemy, con
         ++mind.done;
         return true;
     };
-    const auto face_enemy = [&] {
-        npc.yaw_radians = std::atan2(npc.enemy_last_seen.y - npc.origin_goldsrc.y, npc.enemy_last_seen.x - npc.origin_goldsrc.x);
-    };
+    const auto face_enemy = [&] { aim_npc(npc, npc.enemy_last_seen, f); };
     switch (mind.task) {
         case Task::None: return false;
         case Task::Shoot: {
             npc.state = NpcState::Attack;
             face_enemy();
+            if (!mind.crouches) strafe_npc(npc, f);
             const bool shotgun = has(npc, kShotgun);
             const int shots = shotgun ? 1 : 3;
+            const f32 far_away = math::length(math::sub(enemy.pos, npc_eye(npc)));
+            if (mind.done == 0 && !is_aimed_at(npc, enemy.pos, enemy.radius + 4.0f + far_away * 0.03f)) { // Not before the gun points there
+                mind.elapsed = 0.0f;
+                mind.aims += f.dt;
+                if (mind.aims < 1.5f && npc.sees_enemy && claims_fight(npc, shotgun ? kPumpSeconds : kBurstSeconds)) return true;
+                break;
+            }
             while (mind.done < shots && mind.rounds > 0 && mind.elapsed >= 0.1f * static_cast<f32>(mind.done)) {
                 if (mind.done == 0) play_npc_sound(npc, shotgun ? "weapons/sbarrel1.wav" : npc.sound_attack, 1.0f);
-                shoot_bullets(npc, enemy.pos, shotgun ? kPellets : 1, shotgun ? kPelletSpread : kBulletSpread, shotgun ? kPelletDamage : kBulletDamage, f);
+                shoot_bullets(npc, aim_point(npc, std::max(64.0f, far_away)), shotgun ? kPellets : 1, shotgun ? kPelletSpread : kBulletSpread, shotgun ? kPelletDamage : kBulletDamage, f);
                 ++mind.done;
                 --mind.rounds;
             }
             if (mind.elapsed < (shotgun ? kPumpSeconds : kBurstSeconds)) return true;
-            if (--mind.bursts > 0 && npc.sees_enemy && mind.rounds > 0 && !mind.was_hurt) {
+            if (--mind.bursts > 0 && npc.sees_enemy && mind.rounds > 0 && !mind.was_hurt && claims_fight(npc, shotgun ? kPumpSeconds : kBurstSeconds)) {
                 begin(npc, Task::Shoot);
                 return true;
             }
@@ -345,7 +292,7 @@ bool WorldSimulation::go_on_with_task(NpcEntity& npc, const NpcEnemy& enemy, con
             const bool launched = mind.task == Task::Launch;
             face_enemy();
             if (once(0, launched ? kLaunchAt : kLetsGoAt)) {
-                npc_grenades_.push_back({math::add(eye_of(npc), scaled(math::normalize(mind.throw_velocity), 20.0f)), mind.throw_velocity, 3.5f, launched});
+                npc_grenades_.push_back({math::add(npc_eye(npc), scaled(math::normalize(mind.throw_velocity), 20.0f)), mind.throw_velocity, 3.5f, launched});
                 if (launched) play_npc_sound(npc, "weapons/glauncher.wav", 0.9f);
             }
             if (mind.elapsed < (launched ? kLaunchSeconds : kThrowSeconds)) return true;
@@ -411,43 +358,55 @@ void WorldSimulation::choose_task(NpcEntity& npc, const NpcEnemy& enemy, const N
     };
     const Vec3 enemy_eye{npc.enemy_last_seen.x, npc.enemy_last_seen.y, npc.enemy_last_seen.z + 24.0f};
     const f32 distance = math::length(math::sub(npc.enemy_last_seen, npc_middle(npc)));
-    const bool was_hurt = std::exchange(mind.was_hurt, false);
-    npc.yaw_radians = std::atan2(npc.enemy_last_seen.y - npc.origin_goldsrc.y, npc.enemy_last_seen.x - npc.origin_goldsrc.x);
+    const NpcStance stance = decide_stance(npc, static_cast<f32>(mind.rounds) / static_cast<f32>(full_magazine(npc)));
+    ai::SquadBlackboard* const board = squad_of(npc);
+    const auto claims = [&](ai::TacticalSlot slot, f32 seconds) { return board == nullptr || board->reserve_slot(npc.id, npc.enemy_id, slot, npc_clock_, seconds); };
+    mind.was_hurt = false;
+    mind.aims = 0.0f;
+    aim_npc(npc, npc.enemy_last_seen, f);
 
     if (npc.sees_enemy && distance <= kKickRange) return begin(npc, Task::Kick);
     Vec3 place{};
-    const bool needs_cover = mind.rounds <= 0 || (was_hurt && npc_random() < 0.5f);
-    if (needs_cover && mind.cover_wait <= 0.0f) {
-        mind.cover_wait = 4.0f;
-        if (find_soldier_place(npc, enemy_eye, true, f, place)) {
+    if ((stance == NpcStance::TakeCover || stance == NpcStance::Retreat) && mind.cover_wait <= 0.0f) {
+        mind.cover_wait = stance == NpcStance::Retreat ? 8.0f : 4.0f;
+        if (find_fight_place(npc, enemy_eye, FightPlace::Cover, f, place)) {
             soldier_says(npc, "COVER", 0.7f);
             return run_to(Task::Hide, place, false);
         }
     }
     if (mind.rounds <= 0) return begin(npc, Task::Reload);
 
-    // A grenade for somebody who hides, and sometimes for somebody who does not
+    // A grenade for somebody who hides or stays in one place, and sometimes for somebody who does not
     if (soldier_grenade_wait_ <= 0.0f && mind.grenade_wait <= 0.0f && has(npc, kHandGrenades | kLauncher)) {
         mind.grenade_wait = 1.0f;
         const bool launched = has(npc, kLauncher);
-        const bool hides = !npc.sees_enemy && npc.enemy_memory < kMemorySeconds - 1.0f;
+        const bool hides = !npc.sees_enemy && npc.enemy_memory < kSoldierMemorySeconds - 1.0f;
+        const bool stays = board != nullptr && board->is_grenade_flush_ready(npc.enemy_id, npc_clock_);
         const Vec3 feet{npc.enemy_last_seen.x, npc.enemy_last_seen.y, npc.enemy_last_seen.z - 24.0f};
-        if ((hides || npc_random() < 0.15f) && aim_grenade(npc, feet, launched, f, mind.throw_velocity)) {
+        if ((hides || npc_random() < (stays ? 0.4f : 0.12f)) && aim_grenade(npc, feet, launched, f, mind.throw_velocity) &&
+            claims(ai::TacticalSlot::GrenadeFlush, launched ? kLaunchSeconds : kThrowSeconds)) {
             soldier_grenade_wait_ = kGrenadePause;
             soldier_says(npc, "THROW", 1.0f);
             return begin(npc, launched ? Task::Launch : Task::Throw);
         }
     }
-    if (mind.pause > 0.0f) return;
+    if (stance == NpcStance::Flank && mind.flank_wait <= 0.0f) { // While the others keep the enemy busy
+        mind.flank_wait = 6.0f;
+        if (claims(ai::TacticalSlot::Flank, 5.0f) && find_fight_place(npc, enemy_eye, FightPlace::Flank, f, place)) {
+            soldier_says(npc, "CHARGE", 0.5f);
+            return run_to(Task::Move, place, false);
+        }
+    }
+    if (mind.pause > 0.0f) {
+        if (npc.sees_enemy && !mind.crouches) strafe_npc(npc, f);
+        return;
+    }
     if (npc.sees_enemy && distance <= npc.attack_range) {
         mind.stays = 0.0f;
-        const auto shoots_too = std::count_if(npcs_.begin(), npcs_.end(), [&](const NpcEntity& mate) {
-            return is_squad_mate(npc, mate) && mate.enemy_id == npc.enemy_id && mate.soldier.task == Task::Shoot;
-        });
-        const bool waits = static_cast<std::size_t>(shoots_too) >= kShootersAtOnce;
         const bool blocked = friend_in_the_way(npc, enemy.pos);
-        mind.crouches = !waits && !blocked && distance > 384.0f && npc_random() < 0.4f;
-        if ((waits || blocked || npc_random() < 0.25f) && find_soldier_place(npc, enemy_eye, false, f, place)) return run_to(Task::Move, place, false);
+        const bool waits = !blocked && !claims_fight(npc, has(npc, kShotgun) ? kPumpSeconds : kBurstSeconds);
+        mind.crouches = !waits && !blocked && stance == NpcStance::Fight && distance > 384.0f && npc_random() < 0.6f;
+        if ((waits || blocked || npc_random() < 0.15f) && find_fight_place(npc, enemy_eye, FightPlace::View, f, place)) return run_to(Task::Move, place, false);
         if (waits || blocked) {
             mind.crouches = waits;
             mind.pause = 0.5f;
@@ -460,7 +419,7 @@ void WorldSimulation::choose_task(NpcEntity& npc, const NpcEnemy& enemy, const N
         mind.crouches = true;
         return;
     }
-    if (!npc.sees_enemy && npc.enemy_memory > kMemorySeconds - 0.7f) return; // He may be back in a moment
+    if (!npc.sees_enemy && npc.enemy_memory > kSoldierMemorySeconds - 0.7f) return; // He may be back in a moment
     soldier_says(npc, "CHARGE", 0.5f);
     run_to(Task::Move, feet_below(npc.enemy_last_seen), true);
 }
@@ -469,7 +428,7 @@ void WorldSimulation::step_soldier(NpcEntity& npc, const NpcFrame& f) {
     auto& mind = npc.soldier;
     npc.state = NpcState::Idle;
     mind.elapsed += f.dt;
-    for (f32* timer : {&mind.pause, &mind.grenade_wait, &mind.cover_wait, &mind.stays}) *timer = std::max(0.0f, *timer - f.dt);
+    for (f32* timer : {&mind.pause, &mind.grenade_wait, &mind.cover_wait, &mind.stays, &mind.flank_wait}) *timer = std::max(0.0f, *timer - f.dt);
     look_for_enemy(npc, f);
 
     for (const auto& danger : dangers_) {
@@ -489,7 +448,7 @@ void WorldSimulation::step_soldier(NpcEntity& npc, const NpcFrame& f) {
     }
     if (npc.enemy_id >= 0 && npc.sees_enemy) {
         npc.enemy_last_seen = enemy.pos;
-        npc.enemy_memory = kMemorySeconds;
+        npc.enemy_memory = kSoldierMemorySeconds;
     } else if (npc.enemy_id >= 0) {
         npc.enemy_memory -= f.dt;
         if (npc.enemy_memory <= 0.0f) {
@@ -509,15 +468,14 @@ void WorldSimulation::step_soldier(NpcEntity& npc, const NpcFrame& f) {
         if (math::length(math::sub(f.player, npc.origin_goldsrc)) < 1024.0f && npc.ai_flags == 0) chat(npc, f.dt);
         return;
     }
-    if (!mind.alarmed) { // He needs a moment
+    if (!mind.alarmed) { // To notice somebody took him a moment already
         mind.alarmed = true;
-        mind.pause = std::max(mind.pause, 0.35f + 0.35f * npc_random());
+        mind.pause = std::max(mind.pause, 0.15f * npc_random());
         const bool is_first = std::none_of(npcs_.begin(), npcs_.end(), [&](const NpcEntity& mate) { return is_squad_mate(npc, mate) && mate.soldier.alarmed; });
         if (is_first) {
             soldier_says(npc, npc.enemy_id == kNpcEnemyPlayer ? "ALERT" : "MONST", 1.0f);
             if ((flags_of(npc) & kLeader) != 0) begin(npc, Task::Signal);
         }
-        alarm_squad(npc);
     }
     if (!go_on_with_task(npc, enemy, f)) choose_task(npc, enemy, f);
 }

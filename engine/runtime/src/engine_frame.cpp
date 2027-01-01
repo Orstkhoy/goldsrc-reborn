@@ -497,6 +497,11 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     world_sim_.set_player_walk({(std::sin(cmd.yaw) * cmd.forward + std::cos(cmd.yaw) * cmd.right) * walk_speed,
                                 (std::cos(cmd.yaw) * cmd.forward - std::sin(cmd.yaw) * cmd.right) * walk_speed, 0.0f});
     warn_of_grenades();
+    { // Who stands in the dark is hard to see, unless they shoot or use their flashlight
+        const Vec3 light = has_world_ ? sample_entity_ambient_rgb(player_.origin_goldsrc()) : Vec3{0.78f, 0.78f, 0.78f};
+        const bool flashes = flashlight_on_ || (cmd.fire && weapons_.active_weapon() != world::WeaponId::Crowbar);
+        world_sim_.set_player_visibility(0.2126f * light.x + 0.7152f * light.y + 0.0722f * light.z, flashes);
+    }
     world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt, &collision_, player_.is_crouching());
     if (ground_entity_id <= 0 && world_sim_.is_controlling_vehicle()) {
         ground_entity_id = world_sim_.controlled_vehicle_id();

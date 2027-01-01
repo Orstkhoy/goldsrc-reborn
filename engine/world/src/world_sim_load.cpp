@@ -32,6 +32,7 @@ void WorldSimulation::clear() {
     initial_map_fog_ = MapFogState{};
     pickups_.clear();
     npcs_.clear();
+    forget_brains();
     teleport_dests_.clear();
     trigger_relays_.clear();
     auto_triggers_.clear();

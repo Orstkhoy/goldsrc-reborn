@@ -331,9 +331,13 @@ void test_nihilanth() {
     const f32 middle = s.npc().origin_goldsrc.z + s.npc().height * 0.5f;
     expect(s.hits >= 5 && s.damage == 30.0f * static_cast<f32>(s.hits), "nihilanth: it fires volleys of energy balls");
     expect(middle > 150.0f && middle < 210.0f, "nihilanth: it flies above the player, but not higher than n_max");
-    const Vec3 before = s.npc().origin_goldsrc;
-    s.run(1.0f);
-    expect(math::length(math::sub(s.npc().origin_goldsrc, before)) > 40.0f, "nihilanth: it keeps moving");
+    f32 way = 0.0f;
+    for (int i = 0; i < 50; ++i) { // It may turn around in that second
+        const Vec3 before = s.npc().origin_goldsrc;
+        s.run(kDt);
+        way += math::length(math::sub(s.npc().origin_goldsrc, before));
+    }
+    expect(way > 40.0f, "nihilanth: it keeps moving");
     (void)s.sim.damage_npc(s.npc().id, 799.0f);
     expect(s.npc().alive, "nihilanth: 800 health");
     (void)s.sim.damage_npc(s.npc().id, 2.0f);
@@ -379,7 +383,7 @@ void test_trigger_conditions_from_bsp() {
            entity("monster_zombie", {{"origin", "600 0 0"}, {"triggertarget", "died"}, {"triggercondition", "4"}}),
            bell("seen"), bell("hurt"), bell("half"), bell("died")});
     s.player = {0.0f, 0.0f, 36.0f};
-    s.run(0.5f);
+    s.run(1.5f); // It needs a moment to notice somebody
     expect(s.heard["seen"] == 1 && s.heard["hurt"] == 0 && s.heard["half"] == 0 && s.heard["died"] == 0,
            "triggercondition: lowercase key fires condition 1 (sees player)");
     (void)s.sim.damage_npc(s.npc(1).id, 5.0f);

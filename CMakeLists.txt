@@ -421,6 +421,8 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_doors.cpp
     engine/world/src/world_sim_trains.cpp
     engine/world/src/world_sim_bosses.cpp
+    engine/world/src/world_sim_brains.cpp
+    engine/world/src/world_sim_places.cpp
     engine/world/src/world_sim_soldiers.cpp
     engine/world/src/world_sim_monsters.cpp
     engine/world/src/world_sim_pushables.cpp
@@ -820,6 +822,7 @@ if(GSR_BUILD_TESTS)
         tests/test_other_players.cpp
         tests/test_npc_animation.cpp
         tests/test_soldiers.cpp
+        tests/test_npc_brain.cpp
         tests/test_water_and_belts.cpp
         tests/test_guest_rules.cpp
         tests/test_console_key.cpp
