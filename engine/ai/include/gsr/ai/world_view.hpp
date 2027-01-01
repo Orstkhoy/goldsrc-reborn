@@ -62,7 +62,7 @@ struct BotTargetView {
     bool alive = false;
     bool crouched = false;
     bool muzzle_flashing = false;
-    Vec3 origin_g{};         // Feet / standing center in GoldSrc Z-up
+    Vec3 origin_g{};         // 36 units above the feet in GoldSrc Z-up, also when crouched
     Vec3 velocity_g{};
     f32 health = 100.0f;
     f32 armor = 0.0f;
