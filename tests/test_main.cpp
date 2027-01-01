@@ -75,6 +75,7 @@ int main(int argc, char** argv) {
     }
     if (suite == "all" || suite == "ai_bots") {
         run_ai_bots_tests();
+        run_bot_sense_tests();
         run_track4_tests();
         run_gameplay_ai_ui_tests();
     }
