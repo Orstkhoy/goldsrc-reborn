@@ -131,6 +131,7 @@ void run_weapon_anim_tests();
 void run_multiplayer_ui_tests();
 void run_net_hardening_tests();
 void run_ai_bots_tests();
+void run_bot_sense_tests();
 void run_track4_tests();
 void run_hud_vgui_tests();
 void run_desktop_menu_tests();

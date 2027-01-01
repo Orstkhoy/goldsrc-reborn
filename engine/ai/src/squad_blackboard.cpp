@@ -77,22 +77,30 @@ void SquadBlackboard::report_threat(
         slot = oldest;
     }
 
-    const bool same_target = slot->active && (slot->target_entity_id == target_entity_id);
-    const bool moved_significantly = same_target && (dist3d(slot->pos_g, pos_g) > 64.0f);
+    // A record that nobody reads any more is news again
+    const bool same_target = slot->active && (slot->target_entity_id == target_entity_id) && (now_s - slot->report_time_s) <= kThreatLifetimeS;
+    const bool moved_significantly = same_target && (dist3d(slot->stationary_at_g, pos_g) > 64.0f);
 
     if (!same_target || moved_significantly) {
         slot->stationary_since_s = now_s;
+        slot->stationary_at_g = pos_g;
     }
     slot->target_entity_id = target_entity_id;
     slot->pos_g = pos_g;
     slot->vel_g = vel_g;
     slot->report_time_s = now_s;
-    // Preserve earlier available_time_s if already delivered so fresh updates don't re-hide a known enemy.
-    if (!same_target || now_s < slot->available_time_s) {
+    // The first report counts. Who sees an enemy reports it in every frame, and would put off the delivery forever.
+    if (!same_target) {
         slot->available_time_s = now_s + clamped_delay;
     }
     slot->reporter_id = reporter_id;
     slot->active = true;
+}
+
+void SquadBlackboard::forget_threat(i32 target_entity_id) noexcept {
+    for (auto& rec : threats_) {
+        if (rec.target_entity_id == target_entity_id) rec = {};
+    }
 }
 
 std::size_t SquadBlackboard::collect_deliverable_threats(
@@ -103,7 +111,7 @@ std::size_t SquadBlackboard::collect_deliverable_threats(
     for (const auto& rec : threats_) {
         if (!rec.active) continue;
         if (now_s < rec.available_time_s) continue; // Realistic comms delay not elapsed yet
-        if ((now_s - rec.report_time_s) > 8.0f) continue;
+        if ((now_s - rec.report_time_s) > kThreatLifetimeS) continue;
         if (count < out_threats.size()) {
             out_threats[count++] = rec;
         }
