@@ -595,6 +595,7 @@ private:
     void spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc);
     void detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius);
     void step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc);
+    void release_wild_snarks();
     void step_sparks_and_decals(f32 dt);
     void update_ai_debug_studio_camera(const physics::MoveCommand& cmd, f32 raw_dt) noexcept;
     void poll_ai_studio_bridge();
@@ -945,6 +946,7 @@ private:
         f32 aux_timer = 0.0f;
         bool homing = false;
         bool armed = false;
+        bool wild = false; // A snark that nobody has thrown
         int owner_slot = -1; // Another player on the server, or -1 for this one. Only the server decides whom theirs hit
     };
     struct BeamTrail {

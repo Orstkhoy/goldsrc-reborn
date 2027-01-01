@@ -548,6 +548,7 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
         (void)enqueue_sentence_or_vox(sv.one_of_group ? pick_sentence(sv.sentence) : sv.sentence, sv.position_yup, sv.volume, sv.spatial);
     }
     show_fights_of_soldiers();
+    release_wild_snarks();
     for (const auto& message : world_sim_.take_message_events()) console_.print(message);
     if (sentence_wait_timer_ > 0.0f) {
         sentence_wait_timer_ = std::max(0.0f, sentence_wait_timer_ - dt);
@@ -954,6 +955,7 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
     }
 
     world_sim_.deserialize_state(world_lines);
+    collision_.set_water_volumes(world_sim_.water_volumes());
     collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
     if (device_) {
         device_->update_dynamic_sprites({});

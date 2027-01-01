@@ -364,9 +364,7 @@ WorldSimulation::ActorVolumeEffects WorldSimulation::query_actor_volume_effects(
             if (a_min.x <= emax.x && a_max.x >= emin.x &&
                 a_min.y <= emax.y && a_max.y >= emin.y &&
                 a_min.z <= emax.z + 8.0f && a_max.z >= emin.z) {
-                out.push_velocity_g.x += ent.move_dir_goldsrc.x * ent.speed;
-                out.push_velocity_g.y += ent.move_dir_goldsrc.y * ent.speed;
-                out.push_velocity_g.z += ent.move_dir_goldsrc.z * ent.speed;
+                out.push_velocity_g = math::add(out.push_velocity_g, math::scale(ent.move_dir_goldsrc, belt_speed(ent)));
             }
             continue;
         }
@@ -896,6 +894,7 @@ void WorldSimulation::deserialize_state(std::string_view data) {
     }
     // Re-fire any non-SF_AUTO_FIREONCE trigger_auto entities on restore (HL1 CAutoTrigger::Restore -> Precache).
     fire_auto_triggers(/*only_unfired=*/false);
+    move_water();
 }
 
 bool WorldSimulation::try_collect_pickup_for_actor(
