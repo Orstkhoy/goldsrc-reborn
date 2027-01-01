@@ -17,6 +17,7 @@ void Engine::show_fights_of_soldiers() {
         if (bullet.hit == Hit::Body) spawn_blood_fx(bullet.to_goldsrc, way, false, false); // Our own blood would only cover the screen
         if (bullet.hit == Hit::Wall || bullet.hit == Hit::Mover) spawn_impact_sparks(bullet.to_goldsrc, bullet.normal_goldsrc, 4);
         if (bullet.hit == Hit::Wall) spawn_bullet_decal(bullet.to_goldsrc, bullet.normal_goldsrc);
+        if (!bullet.first) continue; // One streak for all pellets of a shotgun
         BeamTrail streak{};
         streak.start_yup = physics::BspCollisionWorld::goldsrc_to_yup(bullet.from_goldsrc);
         streak.end_yup = physics::BspCollisionWorld::goldsrc_to_yup(bullet.to_goldsrc);
