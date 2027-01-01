@@ -6,6 +6,7 @@
 #include "gsr/world/weapon_anim.hpp"
 
 #include <array>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -100,6 +101,12 @@ struct ProceduralViewmodelMesh {
 };
 
 [[nodiscard]] const WeaponSpec& weapon_spec(WeaponId id) noexcept;
+
+// How things fly. The shooter, the server and everybody who watches must agree about it.
+[[nodiscard]] Vec3 launch_velocity(ProjectileKind kind, Vec3 dir_goldsrc, f32 speed) noexcept; // Grenades fly in a bow
+[[nodiscard]] f32 projectile_gravity(ProjectileKind kind) noexcept;
+// A rocket gets faster and turns to the red dot of the laser, if there is one.
+[[nodiscard]] Vec3 steer_rocket(Vec3 velocity_goldsrc, Vec3 at_goldsrc, std::optional<Vec3> laser_dot_goldsrc, f32 dt) noexcept;
 
 // Builds a clean-room procedural 3D weapon mesh oriented down Vulkan -Z for standalone maps
 // when external /valve/models/v_*.mdl files are not mounted.

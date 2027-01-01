@@ -84,7 +84,7 @@ inline bool trace_player_hitgroups_goldsrc(
     Vec3 start_g,
     Vec3 end_g,
     Vec3 pos_g,
-    f32 yaw_yup_rad,
+    f32 model_yaw_rad, // The direction on the map: forward is (cos, sin)
     bool crouching,
     bool allow_shield,
     f32& out_t,
@@ -99,16 +99,13 @@ inline bool trace_player_hitgroups_goldsrc(
         return false;
     }
 
-    // Transform ray into yaw-aligned local space (+X forward, +Y right, +Z up in GoldSrc units)
-    // In Y-up view space, forward_y = (sin(yaw), 0, -cos(yaw)) -> GoldSrc (+X = -Z_y, +Y = -X_y):
-    // fwd_g = (cos(yaw), -sin(yaw), 0), right_g = (sin(yaw), cos(yaw), 0)
-    const f32 c = std::cos(yaw_yup_rad);
-    const f32 s = std::sin(yaw_yup_rad);
+    // The line as the body sees it: +X forward, +Y to its right, +Z up
+    const f32 c = std::cos(model_yaw_rad);
+    const f32 s = std::sin(model_yaw_rad);
     auto to_local = [&](Vec3 p) noexcept -> Vec3 {
         const f32 dx = p.x - pos_g.x;
         const f32 dy = p.y - pos_g.y;
-        const f32 dz = p.z - pos_g.z;
-        return {dx * c - dy * s, dx * s + dy * c, dz};
+        return {dx * c + dy * s, dx * s - dy * c, p.z - pos_g.z};
     };
 
     const Vec3 ls = to_local(start_g);

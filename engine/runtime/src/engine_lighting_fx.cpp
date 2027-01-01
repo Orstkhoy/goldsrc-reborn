@@ -654,6 +654,14 @@ void Engine::populate_frame_lighting_and_fx(rhi::FrameInput& effective) {
         }
     }
 
+    for (const auto& other : other_players()) {
+        if (dl_count >= rhi::kMaxDynamicPointLights) break;
+        if (!other.alive || remote_anim_trackers_[other.slot % net::kMaxPlayers].shoot_hold_s <= 0.08f) continue;
+        const f32 yaw = other.view_yaw();
+        push_dlight({other.origin_yup.x + std::sin(yaw) * 24.0f, other.origin_yup.y + 20.0f, other.origin_yup.z - std::cos(yaw) * 24.0f},
+                    195.0f, {1.25f, 0.90f, 0.40f});
+    }
+
     effective.dynamic_light_count = dl_count;
 }
 

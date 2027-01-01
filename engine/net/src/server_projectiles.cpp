@@ -78,44 +78,38 @@ void NetServer::spawn_server_projectile(
     sp.weapon_net_id = net_weapon_id;
     sp.kind = kind;
     sp.pos_g = {eye_g.x + dir_g.x * 16.0f, eye_g.y + dir_g.y * 16.0f, eye_g.z + dir_g.z * 16.0f};
-    sp.vel_g = {dir_g.x * speed, dir_g.y * speed, dir_g.z * speed};
+    sp.vel_g = world::launch_velocity(kind, dir_g, speed);
     sp.damage = (damage > 0.0f) ? damage : 90.0f;
     sp.splash_radius = (splash_r > 0.0f) ? splash_r : 180.0f;
     sp.fuse_s = (fuse_s > 0.0f) ? fuse_s : 2.5f;
 
     switch (kind) {
         case world::ProjectileKind::RpgRocket:
-            sp.uses_gravity = false;
             sp.bounce = false;
             sp.detonate_on_touch = true;
             sp.fuse_s = 6.0f;
             break;
         case world::ProjectileKind::Mp5Grenade:
-            sp.uses_gravity = true;
             sp.bounce = false;
             sp.detonate_on_touch = true;
             sp.fuse_s = 4.0f;
             break;
         case world::ProjectileKind::CrossbowBolt:
-            sp.uses_gravity = false;
             sp.bounce = false;
             sp.detonate_on_touch = true;
             sp.fuse_s = 3.5f;
             break;
         case world::ProjectileKind::Hornet:
-            sp.uses_gravity = false;
             sp.bounce = false;
             sp.detonate_on_touch = true;
             sp.fuse_s = 3.5f;
             break;
         case world::ProjectileKind::SatchelCharge:
-            sp.uses_gravity = true;
             sp.bounce = true;
             sp.detonate_on_touch = false;
             sp.fuse_s = 120.0f;
             break;
         case world::ProjectileKind::Tripmine:
-            sp.uses_gravity = false;
             sp.bounce = false;
             sp.detonate_on_touch = false;
             sp.vel_g = {};
@@ -124,25 +118,29 @@ void NetServer::spawn_server_projectile(
             sp.fuse_s = 300.0f;
             break;
         case world::ProjectileKind::Snark:
-            sp.uses_gravity = true;
             sp.bounce = true;
             sp.detonate_on_touch = false;
             sp.fuse_s = 15.0f;
             break;
         case world::ProjectileKind::HandGrenade:
         default:
-            sp.uses_gravity = true;
             sp.bounce = true;
             sp.detonate_on_touch = false;
             break;
     }
 
+    send_projectile(sp, sp.pos_g, false);
+    active_projectiles_.push_back(sp);
+}
+
+// Tells everybody that something flies from here, or that it ended here. A tripmine does not fly: it says which way its wall looks.
+void NetServer::send_projectile(const ServerProjectile& sp, Vec3 at_g, bool is_gone) {
     BitWriter pe(48);
     pe.write_u8(static_cast<u8>(MsgType::ProjectileEvent));
-    pe.write_u8(shooter.slot_index);
-    pe.write_u8(static_cast<u8>(kind));
-    pe.write_vec3_coord(sp.pos_g);
-    pe.write_vec3_coord(sp.vel_g);
+    pe.write_u8(sp.owner_slot);
+    pe.write_u8(static_cast<u8>(static_cast<u8>(sp.kind) | (is_gone ? kProjectileIsGone : 0u)));
+    pe.write_vec3_coord(at_g);
+    pe.write_vec3_coord(sp.kind == world::ProjectileKind::Tripmine ? sp.wall_normal_g : sp.vel_g);
     pe.write_f32(sp.damage);
     pe.write_f32(sp.splash_radius);
     for (auto& cl : clients_) {
@@ -150,8 +148,17 @@ void NetServer::spawn_server_projectile(
             cl.channel.queue_unreliable(pe.span());
         }
     }
+}
 
-    active_projectiles_.push_back(sp);
+std::optional<Vec3> NetServer::laser_dot_of(const ClientSlot& shooter, const physics::BspCollisionWorld& collision) const {
+    if (!shooter.active || shooter.dead || shooter.weapons.active_weapon() != world::WeaponId::Rpg || !shooter.weapons.rpg_laser_on()) {
+        return std::nullopt;
+    }
+    const Vec3 eye = physics::BspCollisionWorld::yup_to_goldsrc(shooter.move.eye_position_yup());
+    const f32 cp = std::cos(shooter.pitch);
+    const Vec3 look = physics::BspCollisionWorld::yup_to_goldsrc(
+        {cp * std::sin(shooter.yaw), std::sin(shooter.pitch), -cp * std::cos(shooter.yaw)});
+    return collision.trace_hull(eye, math::add(eye, math::scale(look, 4096.0f)), 0u).end_pos;
 }
 
 void NetServer::detonate_client_satchels(ClientSlot& shooter) {
@@ -166,6 +173,7 @@ void NetServer::step_server_projectiles(const physics::BspCollisionWorld& collis
     if (active_projectiles_.empty() || !(dt > 0.0f)) return;
 
     auto detonate_splash = [&](const ServerProjectile& sp, Vec3 center_g, int direct_slot) {
+        send_projectile(sp, center_g, true);
         if (sp.owner_slot >= clients_.size()) return;
         auto& shooter = clients_[sp.owner_slot];
 
@@ -254,8 +262,9 @@ void NetServer::step_server_projectiles(const physics::BspCollisionWorld& collis
             continue;
         }
 
-        if (sp.uses_gravity) {
-            sp.vel_g.z -= 800.0f * dt;
+        sp.vel_g.z -= world::projectile_gravity(sp.kind) * dt;
+        if (sp.kind == world::ProjectileKind::RpgRocket && sp.owner_slot < clients_.size()) {
+            sp.vel_g = world::steer_rocket(sp.vel_g, sp.pos_g, laser_dot_of(clients_[sp.owner_slot], collision), dt);
         }
 
         const Vec3 next_g{

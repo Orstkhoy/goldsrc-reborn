@@ -137,6 +137,7 @@ void run_desktop_menu_tests();
 void run_weapon_spread_tests();
 void run_join_server_tests();
 void run_jump_pad_tests();
+void run_other_player_tests();
 void run_guest_rule_tests();
 void run_console_key_tests();
 void run_gameplay_ai_ui_tests();

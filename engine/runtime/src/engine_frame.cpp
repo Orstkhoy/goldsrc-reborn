@@ -188,6 +188,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             if (!bot_hits.empty()) {
                 world::CsMatchEvents hit_ev{};
                 for (const auto& bh : bot_hits) {
+                    if (bh.attacker_slot == net_client_.local_slot()) continue; // Our own shots hit them already
                     (void)cs_match_.damage_bot(
                         bh.bot_id, bh.damage, bh.headshot, "Player", "Weapon",
                         hit_ev, 0.75f, world::kCsTeamNone, &collision_, "",

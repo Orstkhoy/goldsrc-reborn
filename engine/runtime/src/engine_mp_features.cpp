@@ -165,12 +165,7 @@ std::vector<Engine::SpectatorTargetView> Engine::collect_spectator_targets() con
     std::vector<SpectatorTargetView> targets;
 
     if (net_client_.is_connected()) {
-        const auto remotes = net_client_.sample_remote_players(net_clock_s_);
-        for (const auto& rp : remotes) {
-            // Skip replicated bots when we are the local host (we'll read authoritative cs_match_.bots() below)
-            if (net_server_.is_running() && rp.slot >= net::kBotSlotBase) {
-                continue;
-            }
+        for (const auto& rp : other_players()) {
             if (!rp.alive || rp.spectating) {
                 continue;
             }
@@ -178,13 +173,8 @@ std::vector<Engine::SpectatorTargetView> Engine::collect_spectator_targets() con
             tv.name = rp.name.empty() ? ("Player " + std::to_string(rp.slot)) : rp.name;
             const f32 eye_z = rp.crouching ? 12.0f : 28.0f;
             tv.eye_g = {rp.origin_goldsrc.x, rp.origin_goldsrc.y, rp.origin_goldsrc.z + eye_z};
-            if (rp.slot >= net::kBotSlotBase) {
-                tv.yaw_yup_rad = (math::kPi * 0.5f) - rp.yaw;
-                tv.pitch_rad = std::clamp(rp.pitch, -1.2f, 1.2f);
-            } else {
-                tv.yaw_yup_rad = rp.yaw;
-                tv.pitch_rad = std::clamp(rp.pitch, -1.2f, 1.2f);
-            }
+            tv.yaw_yup_rad = rp.view_yaw();
+            tv.pitch_rad = std::clamp(rp.pitch, -1.2f, 1.2f);
             tv.hp = static_cast<int>(rp.health);
             tv.team = (rp.team == net::TeamId::Red) ? 1u : ((rp.team == net::TeamId::Blue) ? 2u : 0u);
             targets.push_back(std::move(tv));
