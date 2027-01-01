@@ -35,6 +35,8 @@ struct NpcBrain {
     f32 hurt_at = -100.0f;
     f32 strafe_side = 0.0f;  // See ai::compute_dm_combat_move
     f32 strafe_left = 0.0f;
+    i32 strafed = 0;         // The side of its last steps, -1 or 1
+    f32 turned_at = -100.0f;
     // Everybody but the soldiers, who have tasks of their own
     f32 strike_left = 0.0f;  // Seconds until the attack that it has begun lands
     bool goes = false;       // On the way to `place`

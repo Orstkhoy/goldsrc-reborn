@@ -400,6 +400,7 @@ bool WorldSimulation::is_aimed_at(const NpcEntity& npc, Vec3 target, f32 radius)
 // Steps aside while it aims, and keeps the distance that is good for its weapon.
 void WorldSimulation::strafe_npc(NpcEntity& npc, const NpcFrame& f) {
     constexpr f32 kStrafePace = 172.0f; // Of the animations
+    constexpr f32 kTurnsAfter = 0.8f;
     constexpr f32 kCalm = 0.4f;         // A bot turns around up to three times a second, and no animation can follow that
     NpcBrain& brain = brain_of(npc);
     const NpcWorldView world(f.collision, npc_clock_, npc_solid_id(npc));
@@ -407,6 +408,12 @@ void WorldSimulation::strafe_npc(NpcEntity& npc, const NpcFrame& f) {
     const auto wish = ai::compute_dm_combat_move(world, middle, npc.yaw_radians * kDegrees, npc.enemy_last_seen, 100.0f, 0.0f, brain.weapon,
                                                  brain.strafe_side, brain.strafe_left, f.dt * kCalm, brain.rng);
     if (std::abs(wish.side_move) < 0.3f) return;
+    const i32 way = wish.side_move > 0.0f ? 1 : -1;
+    if (way != brain.strafed) { // In a narrow room, he rather stands still than go to and fro all the time
+        if (npc_clock_ - brain.turned_at < kTurnsAfter) return;
+        brain.strafed = way;
+        brain.turned_at = npc_clock_;
+    }
     const Vec3 ahead{std::cos(npc.yaw_radians), std::sin(npc.yaw_radians), 0.0f};
     const f32 forward = std::clamp(wish.forward_move, -0.25f, 0.5f), side = wish.side_move;
     const f32 step = kStrafePace * f.dt;
@@ -417,7 +424,7 @@ void WorldSimulation::strafe_npc(NpcEntity& npc, const NpcFrame& f) {
         return;
     }
     npc.moving = true;
-    npc.strafes = side > 0.0f ? 1 : -1;
+    npc.strafes = way;
 }
 
 // ----------------------------------------------------------------------------------------------------------------
