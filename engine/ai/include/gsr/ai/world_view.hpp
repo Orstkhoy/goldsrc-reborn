@@ -62,8 +62,9 @@ struct BotTargetView {
     bool alive = false;
     bool crouched = false;
     bool muzzle_flashing = false;
-    Vec3 origin_g{};         // Feet / standing center in GoldSrc Z-up
+    Vec3 origin_g{};         // 36 units above the feet in GoldSrc Z-up, also when crouched
     Vec3 velocity_g{};
+    f32 height = 0.0f;       // Of a body that is no player's. Then `origin_g` is its middle
     f32 health = 100.0f;
     f32 armor = 0.0f;
     f32 weapon_threat = 1.0f; // 0.3 melee .. 2.0 AWP/RPG

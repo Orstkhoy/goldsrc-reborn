@@ -43,6 +43,7 @@ struct SquadThreatRecord {
     f32 report_time_s = -100.0f;
     f32 available_time_s = -100.0f; // report_time_s + 0.15..0.35s comms delay (zero hive-mind)
     f32 stationary_since_s = -100.0f;
+    Vec3 stationary_at_g{};         // Where it stood at that time
     i32 reporter_id = -1;
     bool active = false;
 };
@@ -131,6 +132,7 @@ public:
     static constexpr std::size_t kMaxDeathMemories = 16;
     static constexpr f32 kCommsDelayMinS = 0.15f;
     static constexpr f32 kCommsDelayMaxS = 0.35f;
+    static constexpr f32 kThreatLifetimeS = 8.0f;
     static constexpr f32 kGrenadeFlushMinStationaryS = 1.5f;
     static constexpr f32 kGrenadeFlushMaxStationaryS = 6.0f;
     static constexpr f32 kTradeWindowS = 2.0f;
@@ -150,6 +152,9 @@ public:
         f32 now_s,
         f32 comms_delay_s = 0.25f
     ) noexcept;
+
+    // Nobody has to look for a dead enemy.
+    void forget_threat(i32 target_entity_id) noexcept;
 
     // Returns threats whose comms delay has elapsed (ready for teammates to consume).
     [[nodiscard]] std::size_t collect_deliverable_threats(

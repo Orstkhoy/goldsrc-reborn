@@ -304,6 +304,7 @@ void WorldSimulation::step(
     frame.prev_p_origin = walked ? last_player_origin_goldsrc_ : player_origin_goldsrc;
     step_env_sound_zones(player_eye_yup, collision);
     step_story_entities(player_origin_goldsrc);
+    player_velocity_ = dt > 0.0f ? scaled(math::sub(player_origin_goldsrc, frame.prev_p_origin), 1.0f / dt) : Vec3{};
     last_player_origin_goldsrc_ = player_origin_goldsrc;
     has_last_player_origin_ = true;
     build_step_boxes(frame);
@@ -323,6 +324,7 @@ void WorldSimulation::step(
 
     step_movers(dt);
     sync_parented_children();
+    move_water();
 
     // Advance func_pushable crates AFTER movers update so crates ride moving platforms, trains, and conveyors in lockstep (F20).
     step_pushables(

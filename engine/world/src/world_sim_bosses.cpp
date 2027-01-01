@@ -51,7 +51,6 @@ constexpr i32 kFallsApart = 100;
 constexpr i32 kGone = 101;
 constexpr f32 kNihilanthDeathSeconds = 8.0f;
 
-f32 length_xy(Vec3 v) noexcept { return std::sqrt(v.x * v.x + v.y * v.y); }
 
 } // namespace
 
@@ -70,7 +69,14 @@ void WorldSimulation::step_noises(const NpcFrame& f) {
     if (has_noise_player_pos_ && f.dt > 0.0f && player_health_ > 0.0f) {
         // The faster the player walks, the louder. Who crouches or stands still is hard to hear.
         const f32 speed = length_xy(math::sub(f.player, noise_player_pos_)) / f.dt;
-        if (speed > 20.0f && speed < 2000.0f) report_noise(f.player, std::min(speed, 512.0f));
+        if (speed > 20.0f && speed < 2000.0f) { // One noise that goes along, so that it does not push out the shots
+            auto steps = std::find_if(noises_.begin(), noises_.end(), [](const Noise& n) { return n.steps; });
+            if (steps == noises_.end()) {
+                report_noise(f.player, 1.0f);
+                steps = std::prev(noises_.end());
+            }
+            *steps = {f.player, std::min(speed, 512.0f), 0.0f, true};
+        }
     }
     noise_player_pos_ = f.player;
     has_noise_player_pos_ = true;
@@ -375,7 +381,7 @@ void WorldSimulation::step_big_momma(NpcEntity& npc, const NpcFrame& f) {
         npc.state = NpcState::Attack;
         npc.attack_cooldown = 1.2f;
         play_npc_sound(npc, npc.sound_attack, 1.0f);
-        hurt_npc_enemy(npc.enemy_id, npc.attack_damage);
+        hurt_npc_enemy(npc, npc.attack_damage);
         return;
     }
     if (npc_shots_.size() >= kMaxNpcShots) return;

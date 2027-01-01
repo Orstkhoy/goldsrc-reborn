@@ -422,10 +422,14 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_doors.cpp
     engine/world/src/world_sim_trains.cpp
     engine/world/src/world_sim_bosses.cpp
+    engine/world/src/world_sim_brains.cpp
+    engine/world/src/world_sim_places.cpp
+    engine/world/src/world_sim_soldiers.cpp
     engine/world/src/world_sim_monsters.cpp
     engine/world/src/world_sim_pushables.cpp
     engine/world/src/world_sim_scripts.cpp
     engine/world/src/world_sim_paths.cpp
+    engine/world/src/world_sim_water.cpp
     engine/world/src/world_sim_zones.cpp
     engine/world/src/world_sim_flyers.cpp
     engine/world/src/world_sim_effects.cpp
@@ -646,6 +650,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_other_players.cpp
     engine/runtime/src/engine_remote_mdl_cache.cpp
     engine/runtime/src/engine_remote_models.cpp
+    engine/runtime/src/engine_npc_fx.cpp
     engine/runtime/src/npc_animation.cpp
     engine/runtime/src/engine_frame.cpp
     engine/runtime/src/engine_render.cpp
@@ -820,9 +825,13 @@ if(GSR_BUILD_TESTS)
         tests/test_cs_rounds.cpp
         tests/test_saved_games.cpp
         tests/test_npc_animation.cpp
+        tests/test_soldiers.cpp
+        tests/test_npc_brain.cpp
+        tests/test_water_and_belts.cpp
         tests/test_guest_rules.cpp
         tests/test_console_key.cpp
         tests/test_ai_bots.cpp
+        tests/test_bot_senses.cpp
         tests/test_ai_bots_tactical.cpp
         tests/test_ai_bots_physics.cpp
         tests/test_cs_tactical.cpp

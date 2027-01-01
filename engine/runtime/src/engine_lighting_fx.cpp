@@ -654,6 +654,15 @@ void Engine::populate_frame_lighting_and_fx(rhi::FrameInput& effective) {
         }
     }
 
+    for (const auto& npc : world_sim_.npcs()) {
+        if (dl_count >= rhi::kMaxDynamicPointLights) break;
+        const auto& mind = npc.soldier;
+        if (!npc.alive || mind.task != world::SoldierMind::Task::Shoot || mind.done == 0 || mind.elapsed > 0.1f * static_cast<f32>(mind.done)) continue;
+        push_dlight(physics::BspCollisionWorld::goldsrc_to_yup({npc.origin_goldsrc.x + std::cos(npc.yaw_radians) * 28.0f,
+                                                                npc.origin_goldsrc.y + std::sin(npc.yaw_radians) * 28.0f, npc.origin_goldsrc.z + 52.0f}),
+                    195.0f, {1.25f, 0.90f, 0.40f});
+    }
+
     for (const auto& other : other_players()) {
         if (dl_count >= rhi::kMaxDynamicPointLights) break;
         if (!other.alive || remote_anim_trackers_[other.slot % net::kMaxPlayers].shoot_hold_s <= 0.08f) continue;

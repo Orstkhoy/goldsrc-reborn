@@ -60,7 +60,7 @@ void test_characters_walk() {
     expect(scene.at().x > 175.0f && scene.longest_step < 3.0f, "characters: the scientist arrives without a jump");
 
     Scene zombie("monster_zombie", "0 0 0", {300.0f, 0.0f, 36.0f});
-    zombie.run(1.0f);
+    zombie.run(2.0f);
     expect(zombie.at().x > 50.0f, "characters: a zombie comes for the player");
     zombie.run(6.0f);
     expect(zombie.sim.take_damage_events().size() > 0u, "characters: the zombie hits a player in reach");
@@ -88,7 +88,7 @@ void test_characters_stay_on_the_edge() {
     ledge.maxs_goldsrc = {40.0f, 100.0f, 399.9f};
     ledge.entity_id = 7;
     scene.walls.push_back(ledge);
-    scene.run(3.0f);
+    scene.run(5.0f);
     expect(scene.at().x > 30.0f && scene.at().z > 390.0f, "characters: a zombie does not walk off a high edge");
 }
 

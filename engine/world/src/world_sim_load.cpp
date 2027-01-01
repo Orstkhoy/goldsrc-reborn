@@ -33,6 +33,7 @@ void WorldSimulation::clear() {
     initial_map_fog_ = MapFogState{};
     pickups_.clear();
     npcs_.clear();
+    forget_brains();
     teleport_dests_.clear();
     trigger_relays_.clear();
     auto_triggers_.clear();
@@ -63,6 +64,10 @@ void WorldSimulation::clear() {
     reload_requested_ = false;
     message_events_.clear();
     noises_.clear();
+    dangers_.clear();
+    npc_bullets_.clear();
+    npc_grenades_.clear();
+    soldier_talk_wait_ = soldier_grenade_wait_ = 0.0f;
     has_noise_player_pos_ = false;
     path_nodes_.clear();
     path_by_name_.clear();
@@ -75,6 +80,7 @@ void WorldSimulation::clear() {
     sprite_toggle_events_.clear();
     sound_events_.clear();
     sentence_events_.clear();
+    snark_events_.clear();
     teleport_events_.clear();
     story_entities_.clear();
     story_events_.clear();
@@ -727,6 +733,7 @@ void WorldSimulation::load_from_world(
 
     prepare_bosses();
     create_monster_maker_pools(); // After all other NPCs, so that their ids do not depend on it
+    prepare_dropped_weapons();
 
     // Apply idle sequences from scripted_sequence to matching NPCs on spawn
     for (const auto& sq : scripted_sequences_) {

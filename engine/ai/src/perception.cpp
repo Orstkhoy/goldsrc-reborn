@@ -122,12 +122,13 @@ void PerceptionSystem::update_vision(
 ) {
     const f32 now_s = world.time_seconds();
     const DifficultyProfile prof = build_difficulty_profile(personality.difficulty);
-    const f32 half_fov_h = std::max(30.0f, prof.fov_deg * 0.5f);
+    const f32 half_fov_h = std::max(30.0f, cfg.half_view_deg > 0.0f ? cfg.half_view_deg : prof.fov_deg * 0.5f);
     const f32 half_fov_v = half_fov_h * cfg.vertical_fov_scale;
     const auto smokes = world.smoke_volumes();
 
     // Mark existing entries as not visible this tick before re-evaluating.
     for (std::size_t i = 0; i < threat_count_; ++i) {
+        if (!threats_[i].visible_now) threats_[i].visible_since_s = now_s;
         threats_[i].visible_now = false;
         threats_[i].in_fovea = false;
     }
@@ -151,10 +152,11 @@ void PerceptionSystem::update_vision(
                           (dpitch / half_fov_v) * (dpitch / half_fov_v);
         if (ellip > 1.0f) continue;
 
-        // 3-point LOS relative to GoldSrc Hull-1 (-36..+36) / Hull-3 (-18..+18) center origin_g
-        const f32 head_z = cand.crouched ? 12.0f : 24.0f;
-        const f32 chest_z = cand.crouched ? 2.0f : 6.0f;
-        const f32 pelvis_z = cand.crouched ? -9.0f : -12.0f;
+        // 3-point LOS relative to `origin_g`, 36 units above the feet. Somebody who crouches ends there.
+        const bool any_body = cand.height > 0.0f;
+        const f32 head_z = any_body ? cand.height / 3.0f : (cand.crouched ? -6.0f : 24.0f);
+        const f32 chest_z = any_body ? cand.height / 12.0f : (cand.crouched ? -17.0f : 6.0f);
+        const f32 pelvis_z = any_body ? cand.height / -6.0f : (cand.crouched ? -27.0f : -12.0f);
         const Vec3 pts[3] = {
             {cand.origin_g.x, cand.origin_g.y, cand.origin_g.z + head_z},
             {cand.origin_g.x, cand.origin_g.y, cand.origin_g.z + chest_z},
@@ -210,6 +212,7 @@ void PerceptionSystem::update_vision(
                 *slot = {};
                 slot->entity_id = cand.entity_id;
                 slot->first_seen_time_s = now_s;
+                slot->visible_since_s = now_s;
             } else {
                 // Evict lowest-score entry (avoid evicting locked_target_id_)
                 std::size_t worst = kMaxThreats;
@@ -224,6 +227,7 @@ void PerceptionSystem::update_vision(
                 *slot = {};
                 slot->entity_id = cand.entity_id;
                 slot->first_seen_time_s = now_s;
+                slot->visible_since_s = now_s;
             }
         }
 

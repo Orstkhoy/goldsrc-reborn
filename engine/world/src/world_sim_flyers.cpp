@@ -41,7 +41,6 @@ constexpr f32 kRopeSeconds = 8.0f;
 constexpr f32 kBirdSpeed = 150.0f;
 constexpr f32 kFlockRange = 700.0f; // How far a flock goes from where it starts
 
-f32 length_xy(Vec3 v) noexcept { return std::sqrt(v.x * v.x + v.y * v.y); }
 
 // An aircraft hangs below its origin, and the corners are for the origin
 Vec3 model_origin(const NpcEntity& npc) noexcept {
@@ -115,7 +114,7 @@ void WorldSimulation::step_apache(NpcEntity& npc, const NpcFrame& f) {
         const f32 off = hits ? 0.0f : (shot % 2 == 0 ? 40.0f : -40.0f);
         push_beam_fx(nose, {enemy.pos.x - ahead.y * off, enemy.pos.y + ahead.x * off, enemy.pos.z}, 0.06f, 255, 210, 120);
         play_npc_sound(npc, npc.sound_attack, 0.7f);
-        if (hits) hurt_npc_enemy(npc.enemy_id, npc.attack_damage);
+        if (hits) hurt_npc_enemy(npc, npc.attack_damage);
     }
     if (npc.special_cooldown <= 0.0f && npc_shots_.size() + 2 <= kMaxNpcShots) {
         npc.special_cooldown = kApacheRocketSeconds;

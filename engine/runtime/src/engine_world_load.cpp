@@ -1022,6 +1022,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             world_info_.spawn_yaw_radians = tr.yaw_rad;
             trigger_screen_flash(0.0f, 0.0f, 0.0f, 0.30f);
         }
+        collision_.set_water_volumes(world_sim_.water_volumes());
         // Always refresh solids and dirty brush slices after transition globals + deferred trigger_auto run.
         collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
         if (device_) {
@@ -1204,6 +1205,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     cs_match_.load_from_bsp_entities(loaded_entities_, mesh, mod_manifest_.kind == formats::ModKind::CounterStrike);
     if (has_collision) {
         cs_match_.build_nav_graph(collision_);
+        world_sim_.set_nav_graph(&cs_match_.ai_nav_graph());
     }
     if (mod_manifest_.kind == formats::ModKind::CounterStrike && !is_transition) {
         cs_match_.set_deathmatch_mode(false);

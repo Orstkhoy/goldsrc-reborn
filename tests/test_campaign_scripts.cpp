@@ -125,17 +125,17 @@ void test_playing_again() {
 }
 
 void test_ai_sequence_interrupts_a_fight() {
-    Sim s({entity("monster_zombie", {{"targetname", "sci"}, {"origin", "0 0 0"}}), bell("done"),
+    Sim s({entity("monster_zombie", {{"targetname", "sci"}, {"origin", "0 0 0"}, {"angle", "90"}}), bell("done"),
            sequence({{"targetname", "go"}, {"m_fMoveTo", "2"}, {"m_iszPlay", "roar"}, {"target", "done"}}, "aiscripted_sequence")});
     s.player = {0.0f, 40.0f, 36.0f};
-    s.run(0.1f);
+    s.run(3.0f);
     expect(s.hits > 0, "scripts: the zombie attacks a near player");
     s.fire("go");
     s.hits = 0;
     s.run(3.0f);
     expect(at_mark(s.npc()) && s.npc().playing_script && s.hits == 0, "scripts: an aiscripted_sequence takes the zombie out of its fight");
     s.end_animation(s.npc());
-    s.run(3.0f);
+    s.run(5.0f);
     expect(s.heard["done"] == 1 && s.hits > 0, "scripts: the zombie fights again after the sequence");
 }
 
@@ -198,9 +198,9 @@ void test_maker_limits() {
            first[0].health == first[0].max_health && std::abs(first[0].yaw_radians - math::kPi * 0.5f) < 0.01f,
            "maker: the monster has its class, name, health and direction");
     expect(s.heard["made"] == 1, "maker: `target` fires when a monster appears");
-    s.player = {400.0f, 0.0f, 36.0f}; // The zombie walks away from the place where the next one would appear
+    s.player = {0.0f, 400.0f, 36.0f}; // The zombie walks away from the place where the next one would appear
     s.run(3.0f);
-    expect(s.living().size() == 1 && s.living()[0].origin_goldsrc.x > 100.0f, "maker: m_imaxlivechildren limits the living monsters");
+    expect(s.living().size() == 1 && s.living()[0].origin_goldsrc.y > 100.0f, "maker: m_imaxlivechildren limits the living monsters");
     for (int i = 0; i < 5; ++i) {
         for (const auto& npc : s.living()) (void)s.sim.damage_npc(npc.id, 1000.0f);
         s.run(1.1f);
@@ -279,7 +279,7 @@ void test_maker_kill_and_bad_class() {
 
 void test_monster_clip() {
     for (const bool clip : {false, true}) {
-        Sim s({maker({{"monstercount", "1"}, {"spawnflags", clip ? "9" : "1"}}), bell("made"),
+        Sim s({maker({{"monstercount", "1"}, {"spawnflags", clip ? "9" : "1"}, {"angles", "0 0 0"}}), bell("made"),
                entity("func_monsterclip", {{"model", "*1"}})});
         // The wall is around x = 0, and the monster starts on one side of the player's way
         s.mesh.submodels[0].base_origin_goldsrc = {100.0f, 0.0f, 0.0f};
@@ -316,7 +316,7 @@ void test_real_map() {
     Chamber c({
         entity("monster_scientist", {{"targetname", "sci"}, {"origin", "-150 -300 0"}}),
         entity("scripted_sequence", {{"targetname", "go"}, {"m_iszEntity", "sci"}, {"m_fMoveTo", "1"}, {"origin", "-150 -200 0"}}),
-        maker({{"targetname", "mk"}, {"monstercount", "1"}, {"origin", "200 -300 60"}}),
+        maker({{"targetname", "mk"}, {"monstercount", "1"}, {"origin", "200 -300 60"}, {"angles", "0 180 0"}}),
     });
     const auto& npcs = c.sim().npcs();
     expect(npcs.size() == 2, "scripts: the map has a scientist and a place for the zombie");
@@ -331,7 +331,7 @@ void test_real_map() {
     expect(std::abs(npcs[0].origin_goldsrc.y + 200.0f) < 1.0f && std::abs(npcs[0].origin_goldsrc.z) < 1.0f, "scripts: it reaches its mark on the floor");
 
     c.sim().fire_target("mk");
-    c.run(100);
+    c.run(250);
     expect(npcs[1].alive && std::abs(npcs[1].origin_goldsrc.z) < 1.0f, "maker: a monster falls to the floor");
     expect(npcs[1].origin_goldsrc.x < 150.0f, "maker: a monster hunts the player through a real map");
 }
