@@ -5,6 +5,76 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
+## v0.11.7: Soldiers Who Think
+Soldiers fight as a squad, everybody who fights thinks like the deathmatch bots, rounds of Counter-Strike start clean, and a loaded game is the game you saved.
+
+**In short:** the second small campaign update on the way to a playable campaign in `v0.12.0`. Careful: soldiers go around you now. You can sneak, hide, and get out of the way of an attack.
+
+### Soldiers (`#202`)
+- **They need a moment to see you,** and only in front of them. They also hear shots and steps.
+- **They shoot in bursts** and have to reload. They throw grenades, run away from yours, and kick when you are close.
+- **They work as a squad:** one sees you and the others hear about it. Two shoot at a time while the others move.
+- **They shout,** with the voices of the original game.
+- **Soldiers and aliens fight each other.**
+- **The dead leave their weapons behind.**
+
+### Everybody thinks (`#205`, `#204`)
+- **The AI of the deathmatch bots** now also drives soldiers, assassins, guards, aliens and turrets. They notice you later in the dark and far away, aim like a person, strafe, go around you and take cover.
+- **Lightning and other attacks take time to charge,** so you can step aside.
+- **Better bots in multiplayer:** teams hear about an enemy while the fight goes on, rivals in deathmatch no longer help each other, and you can hide behind a crate.
+
+| First hit after they see you | Before | Now |
+| :--- | :--- | :--- |
+| Alien slave | 0.06 s | 1.4 s |
+| Alien grunt | 0.06 s | 1.1 s |
+| Assassin | 0.05 s | 0.3 s |
+| Sentry gun | at once | 0.7 s |
+
+### Counter-Strike rounds (`#206`)
+- **A new round starts clean:** no bullet holes, blood or soot from the round before. Logos that players sprayed stay.
+- **Who survives** no longer starts in the scope or in the middle of a reload, and sounds that somebody switched are back to normal.
+- **On a server everybody plays the same round.** Before, the host and every guest had a clock and a score of their own.
+- **Bullet holes stay on the thing they hit:** they move along with a door, and are gone with the glass. This is for all games, not only Counter-Strike.
+
+### Saved games (`#207`)
+- **Loading brings back everything:** lamps, sounds, glowing sprites, messages, and the item in a crate. Before, 54 maps kept the lamps of the game you had just left.
+- Nobody goes on talking about something that has not happened yet.
+- Saves from older versions still work.
+
+### Maps (`#203`)
+- **Water rises and falls:** the pump on `c2a1a` and the valve on `c2a5`.
+- **Belts change their direction** with their levers (`c2a4b`).
+- **Snark nests are no longer empty,** and cockroaches and rats appear where the map wants them.
+
+### Known limits
+- **The campaign is not playable from start to end yet.** That is the goal of `v0.12.0`.
+- **A map forgets what you did there when you leave it.** If you walk back, the enemies and items are there again.
+- Aliens think, but do not have attacks of their own yet. That is the topic of `v0.11.8`.
+- There is no choice between easy, normal and hard yet.
+- Guests on a Counter-Strike server do not see the planted bomb.
+- macOS is paused until `v1.0.0`.
+
+### For developers
+- `npc_brain.hpp` and `world_sim_brains.cpp` connect the characters with `gsr_ai`, and `world_sim_places.cpp` finds cover and ways around corners on maps without `info_node`.
+- `world_sim_restore.cpp` puts a map back to its start, for a new round and before a game is loaded. A save has one `switch` line for each thing that a trigger can switch.
+- `engine_cs_rounds.cpp` has the rounds of Counter-Strike. On a server the game follows `CsRoundState`.
+- Android `versionCode = 71`.
+
+### How it was tested
+- All engine and QA tests pass on Windows. Without the fixes, the new tests fail.
+- Every squad and every kind of enemy on all campaign maps against a player, before and after.
+- All 25 Counter-Strike maps of a normal installation: the whole state before a fight and after a new round. Nothing is left over now.
+- All 103 campaign and training maps: save, trigger everything, load, and compare.
+- **Not checked:** nobody has played this version for long, also not with Vulkan or on Linux in the window.
+
+### Updating from `v0.11.6`
+- Your saves and settings keep working. On Windows and Linux, unpack the new version into its own folder and start it from there.
+- On a Counter-Strike server, the host and all guests should use `v0.11.7`.
+
+**All changes:** [`v0.11.6...v0.11.7`](https://github.com/Orstkhoy/goldsrc-reborn/compare/v0.11.6...v0.11.7)
+
+---
+
 ## v0.11.6: Characters That Look Right
 Scientists sit on their chairs, soldiers aim at you, turrets unfold, and the lift of On A Rail finally goes up.
 

@@ -49,9 +49,9 @@ ctest --test-dir build-rel --output-on-failure --parallel
 
 ## 3. "One Fact, One File" Full Markdown Documentation & Audit Sync
 
-1. **`CHANGELOG.md`:** Add a new `## v<VER> — <Release Theme> (fixes #<issues>)` section at the top. `.github/workflows/release.yml` extracts this exact section automatically when publishing the GitHub Release.
+1. **`CHANGELOG.md`:** Add a new `## v<VER>: <Release Theme>` section at the top. `.github/workflows/release.yml` extracts this exact section automatically when publishing the GitHub Release.
 2. **`README.md`:**
-   - Update the 4 package filenames in `## Downloads` to `v<VER>`.
+   - Update the 3 package filenames in `## Downloads` to `v<VER>`.
    - Move the prior `## Latest Update` summary into the top row of `<details> Previous Releases` and write 3–5 concise bullets for `v<VER>` (plus update the quick-nav anchor at the top).
    - Update the Early Alpha Playability table tags if playability changed.
 3. **`docs/COMPATIBILITY.md` & `docs/ROADMAP.md`:** Update baseline version references, add `v<VER>` to the newest-first **Shipped Milestones Index** in `docs/ROADMAP.md`, and advance upcoming deliverables if a milestone item shipped.
@@ -85,7 +85,7 @@ git pull --ff-only origin main
 ## 5. Tag & Verify 3-Platform GitHub Release (On Explicit Release Cut)
 
 ```bash
-git tag -a "v<VER>" -m "v<VER> — <Release Theme>"
+git tag -a "v<VER>" -m "v<VER>: <Release Theme>"
 git push origin "v<VER>"
 ```
 
